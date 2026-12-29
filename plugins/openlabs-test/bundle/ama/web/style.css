@@ -121,3 +121,6 @@ details summary{cursor:pointer;color:var(--green);padding:6px 0}a.btn2{text-deco
   .door{grid-template-columns:1fr;grid-template-rows:46vh auto;padding:0 22px 30px}.door .big{font-size:38px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* 检查没过时差在哪 */
+.lack { display: block; margin-top: 6px; font-weight: 600; }

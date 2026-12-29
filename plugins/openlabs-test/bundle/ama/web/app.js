@@ -201,13 +201,15 @@ const day = (d) => { const x = new Date(d + 'T00:00:00'); return x.getMonth() + 
 function plan() {
   const p = st.plan; if (!p) return go('lesson');
   const done = !!p.units.find((u) => u.id === st.unit?.id)?.done; // 课堂会自动换到下一节没学完的，还停在学完的这节 = 后面都没开放
+  const more = done && p.units.find((u) => u.open && u.lesson && !u.done), start = (u) => async () => { await post('unit', { id: u.id }); await refresh(); go('lesson'); };
   const LEVEL = { core: '必学', more: '建议学', deep: '加深' };
-  const later = p.units.filter((u) => !u.done && !u.date), row = (u) => h('li', {}, h('span', { class: 'soft' }, u.done ? '学完了' : u.date ? day(u.date) : '以后再补'), h('span', {}, u.open && u.lesson ? h('button', { class: 'link', onclick: async () => { await post('unit', { id: u.id }); await refresh(); go('lesson'); } }, u.title) : u.title, u.open ? null : h('span', { class: 'soft' }, '（还没开放）')), h('span', { class: 'tag' }, !p.fits && u.quick ? '先学' : LEVEL[u.level]));
+  const later = p.units.filter((u) => !u.done && !u.date), row = (u) => h('li', {}, h('span', { class: 'soft' }, u.done ? '学完了' : u.date ? day(u.date) : '以后再补'), h('span', {}, u.open && u.lesson ? h('button', { class: 'link', onclick: start(u) }, u.title) : u.title, u.open ? null : h('span', { class: 'soft' }, '（还没开放）')), h('span', { class: 'tag' }, !p.fits && u.quick ? '先学' : LEVEL[u.level]));
   stage([h('h1', {}, p.fits ? '这是给你排的计划' : '时间有点紧，我们先抓重点'),
     h('p', {}, p.startsIn === null ? '开课时间还没定，先按你的节奏来。定了以后我会重新排。' : (p.startsIn > 0 ? '离直播课大概还有 ' + p.startsIn + ' 天' : '直播课已经开始了') + '，最晚开课后一周左右学完就来得及。时间有调整的话，我会重新排。', ' 每天 ' + p.minutes + ' 分钟。'),
+    st.path ? h('p', { class: 'soft' }, '你现在走「' + (st.path === 'pro' ? '工程' : '入门') + '」：' + (st.path === 'pro' ? '核心的代码自己写。' : '代码由 AI 来写。') + ' ', h('button', { class: 'link', ...tid('path-swap'), onclick: async () => { await post('path', { path: st.path === 'pro' ? 'basic' : 'pro' }); await refresh(); drawStage(); } }, '换成' + (st.path === 'pro' ? '入门' : '工程'))) : null,
     p.fits ? null : h('p', { class: 'reply' }, '必学的部分每天要 ' + p.need + ' 分钟才排得下。你可以多花一点时间，也可以先学下面排好日子的几节，听直播课够用了，剩下的开课后再补。'),
     h('ol', { class: 'plan' }, p.units.filter((u) => u.done || u.date).map(row)), later.length ? h('details', {}, h('summary', {}, `其余 ${later.length} 节开课后再补`), h('ol', { class: 'plan' }, later.map(row))) : null],
-  [h('span', { class: 'soft' }, done ? '开放的都学完啦。下一节一开放，你再来就能接着上。' : '落下了也没关系，每次打开我都会重新排。'), primary(done ? '回去看看刚学的这一节' : st.at ? '接着上课' : '开始上课', () => go('lesson'))]);
+  [h('span', { class: 'soft' }, done && !more ? '开放的都学完啦。下一节一开放，你再来就能接着上。' : '落下了也没关系，每次打开我都会重新排。'), more ? primary('学下一节：' + more.title, start(more)) : primary(done ? '回去看看刚学的这一节' : st.at ? '接着上课' : '开始上课', () => go('lesson'))]);
 }
 
 /* ---------------- 上课 ---------------- */
@@ -249,7 +251,7 @@ async function code(b) {
   const at = f ? ui.file.lines.findIndex((l) => l.includes(f.find)) : -1;
   const box = codeBox(ui.file.lines, at, f?.lines || 1);
   stage([h('h1', {}, fill(b.title)), h('div', { class: 'where' }, b.file + (f && at >= 0 ? '，第 ' + (at + 1) + ' 行' : '')), ui.file.error ? h('p', { class: 'reply' }, ui.file.error) : box],
-    [n >= 0 ? h('button', { class: 'link', onclick: () => { ui.f = n - 1; drawStage(); if (ui.f >= 0) speak([b.focus[ui.f].say]); } }, '上一处') : null, h('span', { class: 'soft' }, n >= 0 ? '第 ' + (n + 1) + ' 处，一共 ' + b.focus.length + ' 处' : '这里先看，下一步就能改。'), h('button', { class: 'link', onclick: () => openFiles(b.file) }, '现在就改改看'),
+    [n >= 0 ? h('button', { class: 'link', onclick: () => { ui.f = n - 1; drawStage(); if (ui.f >= 0) speak([b.focus[ui.f].say]); } }, '上一处') : null, h('span', { class: 'soft' }, n >= 0 ? '第 ' + (n + 1) + ' 处，一共 ' + b.focus.length + ' 处' : '这里先看，下一步就能改。'), ui.file.run ? h('button', { class: 'link', onclick: () => openFiles(b.file) }, '现在就改改看') : null,
       last ? primary(b.next, forward) : primary(n < 0 ? '指给我看' : '下一处', () => { ui.f = n + 1; drawStage(); speak([b.focus[ui.f].say]); })]);
 }
 function codeBox(lines, at, many = 1) {
@@ -274,7 +276,7 @@ function workbench({ file, find, run: canRun, list, input }) {
   let last = Promise.resolve(true);
   w.save = (force) => (last = last.catch(() => true).then(() => write1(force))); // 一次只存一份：自动保存还没回来就按了运行，不能自己跟自己冲突
   /** 不敢动代码的人：点一下，把那一行换成一个现成的例子 */
-  w.swap = (q, line) => { const rows = ta.value.split('\n'), i = rows.findIndex((l) => l.startsWith(q)); if (i < 0) return; rows[i] = line; ta.value = rows.join('\n'); ta.dispatchEvent(new Event('input')); hot = i; draw(); const d = back.children[i]; if (d) code.scrollTop = d.offsetTop - code.clientHeight / 2; };
+  w.swap = (q, line) => { const rows = ta.value.split('\n'), i = rows.findIndex((l) => l.startsWith(q)); if (i < 0 || ta.value.includes(line)) return; /* 已经换好了，再点不重复加 */ rows[i] = line; ta.value = rows.join('\n'); ta.dispatchEvent(new Event('input')); hot = i; draw(); const d = back.children[i]; if (d) code.scrollTop = d.offsetTop - code.clientHeight / 2; };
   /** JSON 文件：点一下，把其中几格换好。{soon} 是半小时以后的北京时间 */
   w.fill = (o) => { let j; try { j = JSON.parse(ta.value || '{}'); } catch (_) { return say('这个文件的格式现在读不出来，先看看是不是少了引号或逗号。'); }
     const soon = new Date(Date.now() + 8.5 * 3600e3).toISOString().slice(11, 16); Object.assign(j, JSON.parse(JSON.stringify(o).replaceAll('{soon}', soon)));
@@ -361,7 +363,7 @@ function secrets(b) {
   for (const x of b.env) ui['s-' + x.name].textContent = have[x.name] ? '已经填好了，要换就重新填一次。' : '';
   el.hint.replaceChildren(h('i', { class: done ? 'ok' : '' }), h('span', {}, fill((b.how || [])[0] || ''))); el.foot.replaceChildren(...nav(b.next, !done).filter(Boolean));
 }
-function tellHow(b, done, n) { const how = b.how || []; el.hint.replaceChildren(h('i', { class: done ? 'ok' : '' }), h('span', {}, done ? '好了，这一步完成。' : fill(how[Math.min(n, how.length - 1)] || ''))); el.foot.replaceChildren(...nav(b.next, !done).filter(Boolean)); if (done && ui.was === false && b.done) speak(b.done.map((s) => fill(s, vars(b)))); ui.was = !!done; }
+function tellHow(b, done, n) { const how = b.how || []; el.hint.replaceChildren(h('i', { class: done ? 'ok' : '' }), h('span', {}, done ? '好了，这一步完成。' : fill(how[Math.min(n, how.length - 1)] || ''), !done && (n || ui.checked) ? lackOf(b) : null)); el.foot.replaceChildren(...nav(b.next, !done).filter(Boolean)); if (done && ui.was === false && b.done) speak(b.done.map((s) => fill(s, vars(b)))); ui.was = !!done; }
 function chatWith(b) {
   if (!ui.term) {
     const out = h('pre', { ...tid('out'), class: 'out term', tabindex: 0, 'aria-label': '对话', 'aria-live': 'polite' }), input = h('input', { type: 'text', class: 'line', 'aria-label': '对它说', placeholder: '对它说点什么，按回车', maxlength: 1000, autocomplete: 'off' });
@@ -377,7 +379,7 @@ function handOver(b) {
   if (!ui.hand) {
     const text = b.prompt ? fill(b.prompt) : '', copy = text ? h('button', { class: 'btn2', type: 'button', onclick: async (e) => { const x = e.currentTarget; try { await navigator.clipboard.writeText(text); x.textContent = '复制好了'; } catch { getSelection().selectAllChildren(box); x.textContent = '已经选中，按 Ctrl/⌘ + C'; } } }, '复制这段话') : null, box = text ? h('pre', { class: 'out', ...tid('prompt') }, text) : null;
     const url = b.link && /^https:\/\//.test(b.link) ? h('a', { class: 'btn2', href: b.link, target: '_blank', rel: 'noopener noreferrer' }, '打开 ' + new URL(b.link).host) : null;
-    ui.hand = true; el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, box, h('div', { class: 'acts' }, copy, url, b.want ? h('button', { ...tid('check'), class: 'btn2', type: 'button', onclick: () => post('act', { do: 'check' }).then(refresh).then(drawStage) }, '做完了，检查一下') : null), text ? h('p', { class: 'soft' }, '把它粘给你的代码助手。课程文件夹：' + st.folder) : null], [el.foot = h('div', { class: 'foot2' })]);
+    ui.hand = true; el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, box, h('div', { class: 'acts' }, copy, url, b.want ? h('button', { ...tid('check'), class: 'btn2', type: 'button', onclick: () => post('act', { do: 'check' }).then(refresh).then(() => { ui.checked = true; drawStage(); }) }, '做完了，检查一下') : null), text ? h('p', { class: 'soft' }, '把它粘给你的代码助手。课程文件夹：' + st.folder) : null], [el.foot = h('div', { class: 'foot2' })]);
   }
   tellHow(b.want ? b : { ...b, next: b.next || '我做完了' }, done, 0); if (!b.want) el.hint.replaceChildren(h('i', {}), h('span', {}, fill((b.how || [])[0] || '')));
 }
@@ -395,10 +397,11 @@ function task(b) {
   const r = b.want ? runsOf(b) : { count: ui.ran || 0, changed: true, done: b.run || b.cmd ? ui.ran > 0 : true, free: !b.run && !b.cmd };
   if (r.done && ui.was === false && b.done) speak(b.done.map((s) => fill(s, vars(b))));
   ui.was = !!r.done;
-  const tell = r.free ? fill(b.how[0]) : r.done ? '好了，这一步完成。' : r.count ? '跑了 ' + r.count + ' 次。' + (r.changed ? '再跑一次就好。' : '现在换成你自己的，再跑一遍。') : '';
+  const tell = r.free ? fill(b.how[0]) : r.done ? '好了，这一步完成。' : r.count && !b.want?.check ? '跑了 ' + r.count + ' 次。' + (r.changed ? '再跑一次就好。' : '现在换成你自己的，再跑一遍。') : '';
   const how = b.how[Math.min(r.count ? 1 : 0, b.how.length - 1)];
   if (!ui.wb) { ui.wb = workbench({ file: b.file, find: b.find, run: true, input: b.input }); el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, ui.wb.el], [el.foot = h('div', { class: 'foot2' })]); }
-  el.hint.replaceChildren(h('i', { class: r.done && !r.free ? 'ok' : '' }), h('span', {}, r.done ? tell : tell + how, b.try && (b.want ? !r.done && (r.count || !b.run) : true) ? h('span', { class: 'try' }, '不想自己写？点一个替你换好：', b.try.map((t) => h('button', { class: 'opt', type: 'button', onclick: () => (t.set ? ui.wb.fill(t.set) : ui.wb.swap(t.find || b.find, t.line)) }, t.name))) : null)); el.foot.replaceChildren(...nav(b.next, !r.done).filter(Boolean));
+  const still = b.want?.check && !b.run && !b.cmd; // 只写不运行的一步：靠检查才知道对不对
+  el.hint.replaceChildren(h('i', { class: r.done && !r.free ? 'ok' : '' }), h('span', {}, r.done ? tell : tell + how, !r.done && (still || r.count) ? lackOf(b) : null, !r.done && still ? recheck('再检查一次') : null, b.try && (b.want ? !r.done && (r.count || !b.run) : true) ? h('span', { class: 'try' }, '不想自己写？点一个替你换好：', b.try.map((t) => h('button', { class: 'opt', type: 'button', onclick: () => (t.set ? ui.wb.fill(t.set) : ui.wb.swap(t.find || b.find, t.line)) }, t.name))) : null)); el.foot.replaceChildren(...nav(b.next, !r.done).filter(Boolean));
 }
 /** 同一个问题，问真的 AI 两遍：两次都是全新的对话 */
 function twice(b) {
@@ -419,6 +422,9 @@ function answer(b) {
     nav(b.next, !ui.tries, ui.tries && !ui.ok ? '想再试一次也行，想往下走也行' : ''));
 }
 const checkOf = (title) => (st.checks || []).find((c) => c.title === title);
+/** 这一步的检查没过时，差在哪 */
+const lackOf = (b) => { const c = b.want?.check && [].concat(b.want.check).map(checkOf).find((x) => x && !x.ok); return c && c.hint ? h('span', { class: 'lack', ...tid('lack') }, '还差一点：' + c.hint) : null; };
+const recheck = (text) => h('button', { ...tid('check'), class: 'opt', type: 'button', onclick: async (e) => { const x = e.currentTarget; if (ui.wb && !(await ui.wb.save())) return; x.disabled = true; x.textContent = '正在检查…'; await post('act', { do: 'check' }).catch(() => {}); ui.checked = true; await refresh().catch(() => {}); drawStage(); } }, text);
 function write(b) {
   const setStatus = () => { const c = b.check ? checkOf(b.check) : { ok: !!el.full }; el.seen.className = 'seen' + (c?.ok ? ' ok' : ''); el.seen.replaceChildren(h('i', {}), h('span', {}, ui.err || (c?.ok ? '写完整了。' : ui.typed && c?.hint ? '还差一点：' + c.hint : '还没写完，慢慢来。写的内容会自动保存。'))); const next = el.foot.querySelector('[data-testid=ama-next]'); if (next) next.disabled = !c?.ok; else el.foot.replaceChildren(...nav(b.next, !c?.ok).filter(Boolean)); /* 不重画按钮：正要点下去的那一下不会丢 */
     if (c?.ok && ui.lacking) { ui.lacking = false; speak(['这样就写完整了，点「继续」往下走。']); } };
@@ -451,8 +457,10 @@ function submit(b) {
   stage([h('h1', {}, fill(b.title)), list ? h('ul', { class: 'checks' }, list.map((c) => h('li', {}, h('span', { class: c.ok ? 'yes' : 'no', 'aria-label': c.ok ? '好了' : '还没好' }, c.ok ? '✓' : '·'), h('span', {}, c.title, c.ok || !c.hint ? null : h('small', {}, c.hint))))) : h('p', { class: 'soft' }, '正在检查…'),
     st.checkError ? h('p', { class: 'reply' }, st.checkError) : null, h('div', { class: 'acts' }, h('button', { ...tid('check'), class: 'btn2', onclick: () => post('act', { do: 'check' }).then(refresh).then(drawStage) }, '再检查一次'), h('button', { ...tid('submit'), class: 'btn2', disabled: !!ui.busy || !list || !st.signedIn || s?.status === 'grading', onclick: go1 }, ui.busy ? '正在交…' : s ? '再交一次' : left ? '还差 ' + left + ' 项，先交也行' : '交作业')),
     ui.note ? h('p', { class: 'reply', role: 'status' }, ui.note) : null,
-    s ? h('div', { class: 'seen' + (s.status === 'grading' ? '' : ' ok'), role: 'status' }, h('i', {}), h('span', {}, s.status === 'grading' ? '交上去了，正在批改，大约一分钟。' : s.score === null || s.score === undefined ? '批改没有完成，可以再交一次。' : (s.old ? '你以前交过一次：' : '批改好了：') + s.score + ' 分（满分 ' + (s.max || 10) + ' 分）。' + (s.old ? '这次改过的话，再交一次就会重新批。' : ''))) : null, s?.feedback ? h('details', {}, h('summary', {}, '看评语'), h('p', { class: 'pre' }, s.feedback.replace(/^#+ */gm, '').replace(/\*\*/g, ''))) : null], nav(b.next, !s));
+    s ? h('div', { class: 'seen' + (s.status === 'grading' ? '' : ' ok'), role: 'status' }, h('i', {}), h('span', {}, s.status === 'grading' ? '交上去了，正在批改，大约一分钟。' : s.score === null || s.score === undefined ? '批改没有完成，可以再交一次。' : (s.old ? '你以前交过一次：' : '批改好了：') + s.score + ' 分（满分 ' + (s.max || 10) + ' 分）。' + (s.old ? '这次改过的话，再交一次就会重新批。' : ''))) : null, s?.feedback ? h('details', {}, h('summary', {}, '看评语'), h('p', { class: 'pre' }, plainText(s.feedback))) : null], nav(b.next, !s));
 }
+/** 评语是 Markdown 写的：标题和加粗去掉，表格一行变成一句 */
+const plainText = (t) => t.split('\n').filter((l) => !/^\s*\|?[\s:|-]*-{3,}[\s:|-]*$/.test(l)).map((l) => (/^\s*\|.*\|\s*$/.test(l) ? l.trim().slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean).join('，') : l)).filter((l) => !/^项目，得分/.test(l)).join('\n').replace(/^#+ */gm, '').replace(/\*\*/g, '').replace(/\n{3,}/g, '\n\n');
 const WORD = { done: '会了', said: '聊到过', review: '要复习' };
 const pointList = () => h('ul', { class: 'points' }, (st.unit?.points || []).map((p) => { const x = st.points?.[p.id]; return h('li', {}, h('span', {}, p.name), h('span', { class: 'tag ' + (x?.s || '') }, WORD[x?.s] || '还没学'), x?.why ? h('small', {}, x.why) : null); }));
 let over = false; // 这一节刚刚上完

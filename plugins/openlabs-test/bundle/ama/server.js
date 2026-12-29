@@ -31,11 +31,11 @@ const blank = () => ({ v: 1, contact: {}, profile: null, notes: [], units: {}, c
 /** 存下来的东西可能是旧版本写的、或者从服务器取回来的：只认得的字段才留 */
 function cleanMemory(raw) {
   const m = blank(); if (!raw || typeof raw !== 'object') return m;
-  if (raw.profile && typeof raw.profile === 'object') { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(raw.profile[k]); if (p.name) m.profile = p; }
+  if (raw.profile && typeof raw.profile === 'object') { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(raw.profile[k]); if (['pro', 'basic'].includes(raw.profile.path)) p.path = raw.profile.path; if (p.name) m.profile = p; }
   m.notes = (Array.isArray(raw.notes) ? raw.notes : []).filter((n) => n && str(n.text)).slice(-30).map((n) => ({ id: str(n.id, 20) || crypto.randomBytes(5).toString('hex'), text: str(n.text, 120), why: str(n.why, 160), unit: str(n.unit, 40), at: str(n.at, 30) }));
   for (const [id, u] of Object.entries(raw.units && typeof raw.units === 'object' ? raw.units : {})) if (LESSON_RE.test(id) && u && typeof u === 'object') {
     const points = {}; for (const [k, p] of Object.entries(u.points || {})) if (LESSON_RE.test(k) && p && ['done', 'said', 'review'].includes(p.s)) points[k] = { s: p.s, why: str(p.why, 160), at: str(p.at, 30) };
-    m.units[id] = { at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
+    m.units[id] = { ...(['pro', 'basic'].includes(u.path) ? { path: u.path } : {}), at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
   }
   m.chat = (Array.isArray(raw.chat) ? raw.chat : []).filter((c) => c && str(c.text, 1000)).slice(-CHAT_KEEP).map((c) => ({ me: !!c.me, text: str(c.text, 1000), at: str(c.at, 30) }));
   m.events = (Array.isArray(raw.events) ? raw.events : []).slice(-EVENT_KEEP).filter((e) => e && str(e.kind, 20)).map((e) => ({ kind: str(e.kind, 20), unit: str(e.unit, 40), i: Number(e.i) || 0, text: str(e.text, 300), ok: typeof e.ok === 'boolean' ? e.ok : undefined, at: str(e.at, 30) }));
@@ -73,7 +73,11 @@ function makeClassroom(d, o = {}) {
 
   const lessonFile = (id) => { const f = path.join(d.root(), 'ama', 'lessons', id), pro = f + '-pro.json'; return d.path() === 'pro' && fs.existsSync(pro) ? pro : f + '.json'; };
   const lesson = () => { if (!LESSON_RE.test(unitId)) return null; const l = readJson(lessonFile(unitId)); return l && Array.isArray(l.beats) && l.beats.length ? l : null; };
-  const prog = () => (mem.units[unitId] ||= { at: 0, points: {}, done: false, stuck: '', startedAt: now(), doneAt: '' });
+  const prog = () => {
+    const u = (mem.units[unitId] ||= { at: 0, points: {}, done: false, stuck: '', startedAt: now(), doneAt: '' });
+    if (!u.done || !u.path) u.path = lessonFile(unitId).endsWith('-pro.json') ? 'pro' : 'basic'; // 学的是哪份课文：两份的步骤不一样，老师看进度时要对得上
+    return u;
+  };
   const inRoot = (rel) => { // 课程目录里的文件，跟着符号链接走出去的也不行
     if (typeof rel !== 'string' || !CODE_RE.test(rel) || rel.split('/').includes('..')) return null;
     const full = path.join(d.root(), rel); try { const real = fs.realpathSync(full), top = fs.realpathSync(d.root()); return real.startsWith(top + path.sep) && fs.statSync(real).size < 300000 ? real : null; } catch (_) { return null; }
@@ -139,7 +143,14 @@ function makeClassroom(d, o = {}) {
   /** 常写代码的人：第一步就能直接去动手 */
   const quick = (l) => (prog().at < 3 && /经常/.test((mem.profile || {}).coding || '') ? Math.max(0, l.beats.findIndex((b) => b.type === 'task' && b.step === 0)) : 0);
   /** 学到哪一节：点过的那节，不然就是开放的里面第一个没学完的 */
-  function pickUnit(id) {
+  /** 选的路径记在课程文件夹里，换一台电脑就没有了：从记忆里补上。不补的话，课文按入门、检查却按工程，永远过不去 */
+  function ensurePath() {
+    if (d.setup().step !== 'ready' || !mem.profile) return; const l = lesson(); if (!l || l.beats.some((b) => b.type === 'path')) return;
+    const p = d.path(); if (p) { if (mem.profile.path !== p) { mem.profile.path = p; save(); } return; }
+    d.setPath(mem.profile.path || (/经常/.test(mem.profile.coding) ? 'pro' : 'basic')); mem.profile.path = d.path(); checks = null; save(); runCheck().catch(() => {});
+  }
+  function pickUnit(id) { pick1(id); ensurePath(); }
+  function pick1(id) {
     outline = d.outline(); const open = outline.units.filter((u) => u.open && u.lesson);
     const want = open.find((u) => u.id === id) || open.find((u) => u.id === unitId && !(mem.units[u.id] || {}).done) || open.find((u) => !(mem.units[u.id] || {}).done) || open.find((u) => u.id === unitId) || open[0];
     if (want && want.id !== unitId) { unitId = want.id; checks = null; checkError = ''; stamps = ''; if (lesson()) prog(); runCheck().catch(() => {}); }
@@ -176,7 +187,7 @@ function makeClassroom(d, o = {}) {
     for (const c of checks || []) lines.push(`检查「${c.title}」：${c.ok ? '过了' : '没过，' + c.hint}`);
     for (const e of mem.events.filter((e) => e.unit === unitId).slice(-8)) lines.push(`${{ guess: '猜', answer: '回答', play: '在大屏上试了' }[e.kind] || e.kind}:${e.text}${e.ok === undefined ? '' : e.ok ? '（说对了）' : '（还没说清）'}`);
     for (const [i, t] of Object.entries(tails[unitId] || {}).slice(-3)) lines.push(`运行「${(l.beats[i] || {}).title || ''}」最后的输出：\n${t.slice(-900)}`);
-    return { lesson: l, at: p.at, profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
+    return { lesson: l, at: p.at, path: d.path(), profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
   }
   const failed = (e) => { if (e && [401, 403].includes(e.status)) modelOk = false; d.log('ama model: ' + (e && (e.message || e))); return whyFailed(e, d.ownModel && d.ownModel()); };
 
@@ -202,10 +213,13 @@ function makeClassroom(d, o = {}) {
     } catch (_) { return null; }
   }
 
+  const JUMP = /跳(?!舞|槽)|略过|直接(?:到|去|开始|进)|(?:回|倒|切|换)(?:到|去|回)|返回|(?:重新|再)(?:看|做|来)一?(?:遍|次|下)?|(?:去|到|看)[^，。？]{0,12}(?:那|这)一(?:步|段|部分)/;
+  /** 写进作业的话其实是「我还没做」：不能说写得可以了 */
+  const NOT_YET = /(?:还没|没有|没)(?:来得及)?(?:试|做|写|跑|想好|开始)|不知道(?:怎么|该怎么|该|要)?(?:写|设计|答|做|填|试)|不会(?:写|做|填)/;
   const praised = new Set();
   const posts = {
     async at(b) { const l = lesson(), p = prog(), i = Number(b.i); if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.stuck = ''; stopLive(); save(); if (next) remember(3); } return {}; },
-    async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); mem.profile = p; save(); push(); return {}; },
+    async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); if (mem.profile && mem.profile.path) p.path = mem.profile.path; mem.profile = p; save(); push(); return {}; },
     async setting(b) { if (typeof b.voice === 'boolean') { mem.voice = b.voice; save(); } return {}; },
     async event(b) { if (['guess', 'play'].includes(b.kind)) event(b.kind, Number(b.i) || 0, b.text); return {}; },
     async forget(b) {
@@ -215,7 +229,7 @@ function makeClassroom(d, o = {}) {
     async login() { return { url: d.loginUrl(port) }; },
     async logout() { d.signOut(); return {}; },
     async retry() { d.prepare(); return {}; },
-    async unit(b) { pickUnit(str(b.id, 40)); push(); return {}; },
+    async unit(b) { const id = str(b.id, 40); pickUnit(id); if (id && id === unitId && prog().done) { prog().at = 0; save(); } /* 点一节学完的 = 想从头再看一遍 */ push(); return {}; },
     async contact(b) { mem.contact = cleanContact(b); save(); push(); return {}; },
     /** 约高老师：能不能约、几号能约由服务器说了算，这里只转达。微信号和聊天内容分开存，不给模型 */
     async booking() { return { ...(await d.booking('GET')), draft: { wechat: mem.contact.wechat || '', name: mem.profile ? mem.profile.name : '', note: await stuckNote() } }; },
@@ -243,13 +257,14 @@ function makeClassroom(d, o = {}) {
       const beat = lesson().beats[Number(b.i)], f = beat && beat.type === 'write' && inRoot(beat.file); if (!f) throw bad(404, '没找到这个文件');
       await runCheck(); const text = tidy(fs.readFileSync(f, 'utf8')), values = beat.form ? readForm(beat.form, text) : [text.includes(HOLE) ? '' : text], c = beat.check && (checks || []).find((x) => x.title === beat.check);
       // 够不够只看两样：每一格写了没有、检查过没过。都好了就放行，不再挑毛病
-      const empty = values.flatMap((v, i) => (v ? [] : [beat.form ? beat.form[i].title.replace(/^\d+[.、]\s*/, '') : beat.title])); let lines;
+      const empty = values.flatMap((v, i) => (v ? [] : [beat.form ? beat.form[i].title.replace(/^\d+[.、]\s*/, '') : beat.title])), yet = beat.form ? values.findIndex((v) => v && v.length < 40 && NOT_YET.test(v)) : -1; let lines;
       if (empty.length) lines = [empty.length === values.length && values.length > 1 ? '还没开始写呢，先从第一格写一句就行。' : `还差${empty.length > 1 ? ' ' + empty.length + ' 格' : '一格'}：「${empty[0]}」。写一句就行。`];
-      else if (c && !c.ok) lines = ['每一格都写了。还有一处要补：' + c.hint];
+      else if (yet >= 0) lines = [`「${beat.form[yet].title.replace(/^\d+[.、]\s*/, '')}」这一格，你写的是还没做。`, beat.form[yet].help || '先回到前面那一步试一次，再把看到的写下来。', '交作业的时候会看这一格，补上再往下走。'];
+      else if (c && !c.ok) { const parts = c.hint.split(/[；;]\s*/).filter(Boolean); lines = [parts.length > 1 ? `每一格都写了，还有 ${parts.length} 处要补。先补这一处：${parts[0]}` : '每一格都写了。还有一处要补：' + c.hint]; }
       else { const k = unitId + b.i, first = !praised.has(k); praised.add(k); lines = []; if (first) try { lines = await brain.praise(brief(), beat.title, values.join('\n\n')); } catch (e) { failed(e); } lines.push('写得可以了，点「继续」往下走。'); }
       lines = lines.map((x) => fill(x)); chatted(true, lines.join('')); return { lines };
     },
-    async path(b) { if (b.path === 'pro' || b.path === 'basic') { d.setPath(b.path); const l = lesson(); if (l) prog().at = Math.min(prog().at, l.beats.length - 1); await runCheck(); } return {}; },
+    async path(b) { if (b.path === 'pro' || b.path === 'basic') { const was = lesson() && lessonFile(unitId); d.setPath(b.path); if (mem.profile) mem.profile.path = b.path; const l = lesson(); if (l) prog().at = lessonFile(unitId) === was ? Math.min(prog().at, l.beats.length - 1) : 0; save(); await runCheck(); } return {}; },
     async finish() { const p = prog(); p.done = true; p.doneAt = p.doneAt || now(); save(); await remember(1); push(); return {}; },
     async act(b) {
       const l = lesson();
@@ -282,6 +297,7 @@ if (b.do === 'run') {
     const stop = new AbortController(); res.on('close', () => stop.abort());
     try {
       const r = await brain.chat(brief(keepLines(b.screen), str(b.view, 10)), text, send, stop.signal); chatted(false, text);
+      if (r.go && (!JUMP.test(text) || r.go === brief().lesson.steps[brief().beat.step])) r.go = ''; // 模型有时没人叫也换步：他没说要跳，就留在原地
       if (r.draw) { send({ draw: r.draw }); event('draw', prog().at, r.draw.title); }
       if (r.book) send({ book: true });
       if (r.go) { const l = lesson(), i = l.beats.findIndex((x) => l.steps[x.step] === r.go); if (i >= 0 && i !== prog().at) send({ go: i }); }
@@ -354,7 +370,7 @@ if (b.do === 'run') {
 
   d.onChange(() => { if (d.setup().step === 'ready') { sync(); pickUnit(want); if (!checks) runCheck().catch(() => {}); } push(); });
   /** 从服务器取回来的记忆（换了电脑）：比本机的新才用 */
-  d.onMemory((k, raw, contact) => { sync(); if (k !== who) return; const m = cleanMemory({ ...raw, contact }); if (m.updatedAt > mem.updatedAt) { mem = m; d.save(k, m); push(); } });
+  d.onMemory((k, raw, contact) => { sync(); if (k !== who) return; const m = cleanMemory({ ...raw, contact }); if (m.updatedAt > mem.updatedAt) { mem = m; d.save(k, m); ensurePath(); push(); } });
 
   return {
     /** again：更新后接着用原来的地址和钥匙，开着的网页自己就连上了 */
