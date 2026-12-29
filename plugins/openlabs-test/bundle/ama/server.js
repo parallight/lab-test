@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { makePlan, planText, minutesOf, localToday, isDate } = require('./plan');
+const guides = require('./guide');
 const { makeBrain, whyFailed, clean, TAG } = require('./brain');
 
 const WEB = path.join(__dirname, 'web');
@@ -34,8 +35,9 @@ function cleanMemory(raw) {
   if (raw.profile && typeof raw.profile === 'object') { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(raw.profile[k]); if (['pro', 'basic'].includes(raw.profile.path)) p.path = raw.profile.path; if (p.name) m.profile = p; }
   m.notes = (Array.isArray(raw.notes) ? raw.notes : []).filter((n) => n && str(n.text)).slice(-30).map((n) => ({ id: str(n.id, 20) || crypto.randomBytes(5).toString('hex'), text: str(n.text, 120), why: str(n.why, 160), unit: str(n.unit, 40), at: str(n.at, 30) }));
   for (const [id, u] of Object.entries(raw.units && typeof raw.units === 'object' ? raw.units : {})) if (LESSON_RE.test(id) && u && typeof u === 'object') {
+    const help = {}; for (const [k, x] of Object.entries(u.help && typeof u.help === 'object' ? u.help : {}).slice(0, 40)) if (LESSON_RE.test(k) && x && ['self', 'told', 'kept', 'open', 'left'].includes(x.how)) help[k] = { how: x.how, due: x.due === true, asked: Math.min(9, Number(x.asked) || 0), i: Number(x.i) || 0, point: LESSON_RE.test(x.point || '') ? x.point : '', at: str(x.at, 30) };
     const points = {}; for (const [k, p] of Object.entries(u.points || {})) if (LESSON_RE.test(k) && p && ['done', 'said', 'review'].includes(p.s)) points[k] = { s: p.s, why: str(p.why, 160), at: str(p.at, 30) };
-    m.units[id] = { ...(['pro', 'basic'].includes(u.path) ? { path: u.path } : {}), at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
+    m.units[id] = { ...(['pro', 'basic'].includes(u.path) ? { path: u.path } : {}), at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, help, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
   }
   m.chat = (Array.isArray(raw.chat) ? raw.chat : []).filter((c) => c && str(c.text, 1000)).slice(-CHAT_KEEP).map((c) => ({ me: !!c.me, text: str(c.text, 1000), at: str(c.at, 30) }));
   m.events = (Array.isArray(raw.events) ? raw.events : []).slice(-EVENT_KEEP).filter((e) => e && str(e.kind, 20)).map((e) => ({ kind: str(e.kind, 20), unit: str(e.unit, 40), i: Number(e.i) || 0, text: str(e.text, 300), ok: typeof e.ok === 'boolean' ? e.ok : undefined, at: str(e.at, 30) }));
@@ -123,7 +125,7 @@ function makeClassroom(d, o = {}) {
   const event = (kind, i, text, ok) => { mem.events.push({ kind, unit: unitId, i, text: str(text, 300), ok, at: now() }); mem.events = mem.events.slice(-EVENT_KEEP); save(); };
   const chatted = (me, text) => { mem.chat.push({ me, text: str(text, 1000), at: now() }); mem.chat = mem.chat.slice(-CHAT_KEEP); save(); };
   /** 知识点只往上走：聊到过 → 会了；「会了」一定带着依据 */
-  const point = (id, s, why) => { if (!id) return; const p = prog().points, old = p[id]; if (old && old.s === 'done' && s !== 'review') return; if (old && old.s === s) return; p[id] = { s, why: str(why, 160), at: now() }; save(); };
+  const point = (id, s, why, u = prog()) => { if (!id) return; if (s !== 'review' && Object.values(u.help || {}).some((x) => x.due && x.point === id)) return; /* 讲给他听的，要等他自己答对才算 */ const p = u.points, old = p[id]; if (old && old.s === 'done' && s !== 'review') return; if (old && old.s === s) return; p[id] = { s, why: str(why, 160), at: now() }; save(); };
 
   function proofs(l) { for (const p of l.points || []) if (p.proof && (checks || []).some((c) => c.title === p.proof && c.ok)) point(p.id, 'done', '检查通过：' + p.proof); }
   function runs(l) { const out = {}; for (const b of l.beats) if (b.want && b.want.exp) out[b.want.exp] = runDigest(b.want, path.join(d.root(), l.source, 'results.json')); return out; }
@@ -153,7 +155,7 @@ function makeClassroom(d, o = {}) {
   function pick1(id) {
     outline = d.outline(); const open = outline.units.filter((u) => u.open && u.lesson);
     const want = open.find((u) => u.id === id) || open.find((u) => u.id === unitId && !(mem.units[u.id] || {}).done) || open.find((u) => !(mem.units[u.id] || {}).done) || open.find((u) => u.id === unitId) || open[0];
-    if (want && want.id !== unitId) { unitId = want.id; checks = null; checkError = ''; stamps = ''; if (lesson()) prog(); runCheck().catch(() => {}); }
+    if (want && want.id !== unitId) { unitId = want.id; guide = null; checks = null; checkError = ''; stamps = ''; if (lesson()) prog(); runCheck().catch(() => {}); }
   }
   function plan() {
     if (!mem.profile || !outline.units.length) return null;
@@ -165,11 +167,41 @@ function makeClassroom(d, o = {}) {
     const got = l ? d.submitted(l.source) : null, sub = got && { ...got, old: !!got.at && Date.parse(got.at) < Date.parse(p.startedAt) }, ran = l ? runs(l) : {};
     return {
       v: o.version, setup: d.setup(), folder: d.folder, email: d.email(), signedIn: d.signedIn(), contact: mem.contact, profile: mem.profile, notes: mem.notes, voice: mem.voice, plan: plan(), path: d.path(), touched,
-      at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) || quick(l) : 0, quick: !!l && !ahead(l, ran) && quick(l) > 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', env: l && d.envSet ? d.envSet(envOf(l.beats[p.at])) : {}, checks, checkError, submit: sub,
+      at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) || quick(l) : 0, quick: !!l && !ahead(l, ran) && quick(l) > 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', env: l && d.envSet ? d.envSet(envOf(l.beats[p.at])) : {}, checks, checkError, submit: sub, said: l ? said(l, p.at) : '', guide: l ? guideView() : null,
       model: { ready: modelOk && d.signedIn(), own: d.ownModel() },
       unit: l ? { id: unitId, title: l.title, steps: l.steps, points: (l.points || []).map(({ id, name }) => ({ id, name })), beats: l.beats.map(({ good, ...b }) => b) } : null, // 评判标准不给网页
     };
   }
+  /** 他刚才答对的那句话：下一步要复制给 Claude Code 的话里直接带上，不用再填一遍 */
+  const said = (l, at) => { const b = l.beats[at - 1]; if (!b || b.type !== 'answer') return ''; const e = mem.events.filter((x) => x.unit === unitId && x.kind === 'answer' && x.i === at - 1 && x.ok).pop(); return e ? e.text : ''; };
+  /* ---- 答不上来时的引导：流程在 guide.js,问题和配图在课程仓库的 ama/help/<单元>.json。没有这个文件就和以前一样 ---- */
+  let guide = null; const misses = {};
+  const ladders = (id = unitId) => { const f = LESSON_RE.test(id) && readJson(path.join(d.root(), 'ama', 'help', id + '.json')); return f && Array.isArray(f.ladders) ? f.ladders.filter(guides.goodLadder) : []; };
+  const helped = () => (prog().help ||= {});
+  /** 能接上这一步的那一段：先看是不是同一个问题，再看是不是同一个知识点 */
+  const ladderAt = (b) => { const all = ladders(); return all.find((x) => (x.asks || []).includes(b.ask || b.title)) || (b.type !== 'answer' && b.point && all.find((x) => x.point === b.point)) || null; };
+  /** 已经学到的那几段，而且这一节还没引导过。没讲到的不拿出来，不然后面就没意思了 */
+  const ladderList = () => { const l = lesson(), met = l.beats.slice(0, prog().at + 1); return ladders().filter((x) => !helped()[x.id] && met.some((b) => (x.asks || []).includes(b.ask || b.title) || (b.type === 'page' && b.point === x.point))); };
+  const guideView = () => (guide ? { ...guides.view(guide), from: guide.from } : null);
+  const guideStart = (x, from, o = {}) => { guide = { ...guides.start(x, { i: prog().at, ...o }), from, unit: o.unit || unitId, point: (o.own && o.own.point) || x.point }; return guides.question(guide).ask; };
+  /** 一段走完：自己想通的算聊到过；讲给他听的记成要复习，过几步再问 */
+  function guideDone() {
+    if (!guide || guide.stage !== 'end' || guide.saved) return; guide.saved = true;
+    const u = mem.units[guide.unit], h = (u.help ||= {}), old = h[guide.x.id] || {}, how = guide.end.how, due = how === 'told' || how === 'left';
+    h[guide.x.id] = { how, due, asked: (old.asked || 0) + (guide.from === 'review' ? 1 : 0), i: guide.unit === unitId ? prog().at : old.i || 0, point: guide.point || '', at: now() };
+    if (due) point(guide.point, 'review', (how === 'left' ? '先放下了，还要再看一次：' : '讲给你听过，还要再看一次：') + guide.x.title, u); else if (how !== 'open') point(guide.point, 'said', (how === 'kept' ? '过了一会儿再问，还记得：' : '一步一步自己想出来的：') + guide.x.title, u);
+    if (!due && guide.from === 'answer') prog().stuck = '';
+    event('guide', guide.i, `「${guide.x.title}」${{ told: '讲给他听的', left: '先放下了', self: '自己想通了', kept: '再问一次，答对了', open: '没有判断' }[how]}${guide.missed.length ? '，选错过：' + guide.missed.join('、') : ''}`);
+  }
+  /** 同一项检查连着三次没过，又不是程序报错：这里多半是没弄懂 */
+  function stuckAgain(i, passed) { const b = lesson().beats[i], k = unitId + i; if (passed || !b) { misses[k] = 0; return {}; } misses[k] = (misses[k] || 0) + 1; const x = misses[k] >= 3 && !guide && ladderAt(b); if (!x || helped()[x.id]) return {}; const ask = guideStart(x, 'check'), lines = [guides.OPEN.check, ask]; chatted(true, lines.join('')); return { guide: guideView(), lines }; }
+  /** 该不该回头问一句：这一节里隔了几步的，或者前面几节留下的。一次只问一个；同一节里只回头问一次，后面的课再问一次，不缠着他 */
+  function reviewDue(i) {
+    const l = lesson(), pickFrom = (id, most, ok) => { for (const [k, h] of Object.entries((mem.units[id] || {}).help || {})) if (h.due && h.asked < most && ok(h)) { const x = ladders(id).find((y) => y.id === k); if (x) return { x, unit: id, point: h.point }; } return null; };
+    const t = l.beats[i].type; if (t === 'wrap' || t === 'model') return null;
+    return pickFrom(unitId, 1, (h) => i - h.i >= 2 && (t === 'submit' || l.beats[i].step > (l.beats[h.i] || {}).step)) || (i === 1 ? Object.keys(mem.units).filter((id) => id !== unitId).reduce((got, id) => got || pickFrom(id, 2, () => true), null) : null);
+  }
+
   /** 从聊天里记下以后用得上的了解。每走完一步就记，中途离开也不丢；没说够 min 句新的就不问模型 */
   let noted = '';
   async function remember(min) {
@@ -177,7 +209,7 @@ function makeClassroom(d, o = {}) {
     try { const got = await brain.remember(brief()); if (me !== mem) return; for (const n of got) if (!mem.notes.some((x) => x.text === n.text)) mem.notes.push({ id: crypto.randomBytes(5).toString('hex'), unit, ...n, at: now() }); const mine = mem.notes.filter((n) => n.unit === unit).slice(0, -3); mem.notes = mem.notes.filter((n) => !mine.includes(n)).slice(-30); /* 一节最多留 3 条 */ save(); } catch (e) { failed(e); }
   }
   /** 这句是不是写好的台词（课文或网页里原样有的）。带了学员名字、或者是模型现说的，都不算 */
-  const ownLine = (text) => { const has = (x) => (typeof x === 'string' ? x.replace(TAG, '').trim() === text : !!x && typeof x === 'object' && Object.values(x).some(has)); return has(lesson()) || fs.readFileSync(path.join(WEB, 'app.js'), 'utf8').includes(`'${text}'`); };
+  const ownLine = (text) => { const has = (x) => (typeof x === 'string' ? x.replace(TAG, '').trim() === text : !!x && typeof x === 'object' && Object.values(x).some(has)); return has(lesson()) || (guide && has(guide.x)) || fs.readFileSync(path.join(__dirname, 'guide.js'), 'utf8').includes(`'${text}'`) || fs.readFileSync(path.join(WEB, 'app.js'), 'utf8').includes(`'${text}'`); };
   const push = () => { if (!clients.size) return; const s = `data: ${JSON.stringify(state())}\n\n`; touched = ''; for (const c of clients) c.write(s); };
 
   /** 模型要知道的情况：课、学员、走到哪、实验结果 */
@@ -185,9 +217,9 @@ function makeClassroom(d, o = {}) {
     const l = lesson(), p = prog(), r = runs(l), b = l.beats[p.at] || {};
     const lines = Object.entries(r).map(([k, x]) => `${k}:跑了 ${x.count} 次${x.vars.prompt ? `，用的句子「${x.vars.prompt}」` : ''}${x.vars.top ? `，他看到的表：${x.vars.table}` : ''}${x.vars.kinds ? '，' + x.vars.kinds : ''}${x.vars.city ? `，只看 1 个词时说小林在${x.vars.city}` : ''}`);
     for (const c of checks || []) lines.push(`检查「${c.title}」：${c.ok ? '过了' : '没过，' + c.hint}`);
-    for (const e of mem.events.filter((e) => e.unit === unitId).slice(-8)) lines.push(`${{ guess: '猜', answer: '回答', play: '在大屏上试了' }[e.kind] || e.kind}:${e.text}${e.ok === undefined ? '' : e.ok ? '（说对了）' : '（还没说清）'}`);
+    for (const e of mem.events.filter((e) => e.unit === unitId).slice(-8)) lines.push(`${{ guess: '猜', answer: '回答', guide: '一步一步引导', play: '在大屏上试了' }[e.kind] || e.kind}:${e.text}${e.ok === undefined ? '' : e.ok ? '（说对了）' : '（还没说清）'}`);
     for (const [i, t] of Object.entries(tails[unitId] || {}).slice(-3)) lines.push(`运行「${(l.beats[i] || {}).title || ''}」最后的输出：\n${t.slice(-900)}`);
-    return { lesson: l, at: p.at, path: d.path(), profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
+    return { lesson: l, at: p.at, tries: mem.events.filter((e) => e.unit === unitId && e.kind === 'answer' && e.i === p.at).length, path: d.path(), profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, guides: ladderList().map(({ id, title, steps }) => ({ id, title, ask: steps[0].ask })), files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
   }
   const failed = (e) => { if (e && [401, 403].includes(e.status)) modelOk = false; d.log('ama model: ' + (e && (e.message || e))); return whyFailed(e, d.ownModel && d.ownModel()); };
 
@@ -218,7 +250,7 @@ function makeClassroom(d, o = {}) {
   const NOT_YET = /(?:还没|没有|没)(?:来得及)?(?:试|做|写|跑|想好|开始)|不知道(?:怎么|该怎么|该|要)?(?:写|设计|答|做|填|试)|不会(?:写|做|填)/;
   const praised = new Set();
   const posts = {
-    async at(b) { const l = lesson(), p = prog(), i = Number(b.i); if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.stuck = ''; stopLive(); save(); if (next) remember(3); } return {}; },
+    async at(b) { const l = lesson(), p = prog(), i = Number(b.i), on = i === p.at + 1; guide = null; if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.stuck = ''; stopLive(); save(); if (next) remember(3); const back = on && reviewDue(i); if (back) { const ask = guideStart(back.x, 'review', { review: true, unit: back.unit }); guide.point = back.point; const lines = [guides.OPEN.review, ask]; chatted(true, lines.join('')); return { guide: guideView(), lines }; } } return {}; },
     async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); if (mem.profile && mem.profile.path) p.path = mem.profile.path; mem.profile = p; save(); push(); return {}; },
     async setting(b) { if (typeof b.voice === 'boolean') { mem.voice = b.voice; save(); } return {}; },
     async event(b) { if (['guess', 'play'].includes(b.kind)) event(b.kind, Number(b.i) || 0, b.text); return {}; },
@@ -249,9 +281,34 @@ function makeClassroom(d, o = {}) {
     async answer(b) {
       const i = Number(b.i), beat = lesson().beats[i], text = str(b.text, 1500); if (!beat || beat.type !== 'answer' || !text) throw bad(400, '再说一遍好吗？');
       chatted(true, beat.ask); chatted(false, text);
-      let r; try { r = await brain.judge(brief(), beat, text); } catch (e) { r = { ok: null, lines: [failed(e), '你先往下走，这个问题交作业的时候还会再看到。'] }; }
+      const x = ladderAt(beat), fresh = x && !helped()[x.id], ask = guides.TELL.test(text), dunno = guides.DUNNO.test(text);
+      if (x && (ask || dunno)) { // 直接要答案、说不会：不用问模型
+        event('answer', i, text, false); let lines = x.tell;
+        if (fresh) { const q = guideStart(x, 'answer', { own: beat, i }); lines = ask ? guides.tell(guide, true) : [guides.OPEN.dunno, q]; guideDone(); }
+        chatted(true, lines.join('')); return { ok: false, lines, guide: guideView() };
+      }
+      let r; try { r = await brain.judge(brief(), beat, text, fresh ? x : null); } catch (e) { r = { ok: null, lines: [failed(e), '你先往下走，这个问题交作业的时候还会再看到。'] }; }
       event('answer', i, text, r.ok === null ? undefined : r.ok); if (r.ok) point(beat.point, 'said', '说清楚了：' + beat.ask); else if (r.ok === false) { prog().stuck = beat.ask.slice(0, 80); save(); }
+      if (r.ok === false && fresh) { const q = guideStart(x, 'answer', { own: beat, i, from: r.from }); r.lines = [guides.OPEN.wrong, q]; r.guide = guideView(); }
       chatted(true, r.lines.join('')); return r;
+    },
+    /** 引导里的一步。n = 点了第几个；text = 自己打字或说话；tell = 直接告诉我；leave = 先往下走；close = 看完了 */
+    async guide(b) {
+      const g = guide; if (!g) return { guide: null, lines: [] };
+      if (b.do === 'close' || b.do === 'leave') { if (g.stage !== 'end') { guides.finish(g, 'left', []); guideDone(); } guide = null; return { guide: null, lines: [] }; }
+      if (g.stage === 'end') return { guide: guideView(), lines: [] };
+      const text = str(b.text, 1000), opts = guides.optionsOf(g), n = text ? guides.pickOf(text, opts) : -1; let lines = null;
+      if (b.do === 'tell' || (text && n < 0 && guides.TELL.test(text))) { chatted(false, text || '直接告诉我'); lines = guides.tell(g, true); }
+      else if (Number.isInteger(b.n) && opts[b.n]) { chatted(false, opts[b.n].t); lines = guides.pick(g, b.n); }
+      else if (!text) throw bad(400, '没听清，再说一遍好吗？');
+      else {
+        chatted(false, text);
+        if (n >= 0) lines = guides.pick(g, n); // 选项里就有「不会」的时候，这句是回答
+        else if (guides.DUNNO.test(text)) lines = guides.dunno(g);
+        else if (g.stage === 'own') { let r; try { r = await brain.judge(brief(), g.own, text); } catch (e) { r = { ok: null, lines: [failed(e), '你先往下走，这个问题交作业的时候还会再看到。'] }; } if (g !== guide) return { guide: guideView(), lines: [] }; event('answer', g.i, text, r.ok === null ? undefined : r.ok); lines = r.ok === null ? guides.finish(g, 'open', r.lines) : guides.own(g, r.ok, r.lines); }
+        else { let r; try { r = await brain.hear(brief(), guides.question(g).ask, opts.map((o) => o.t), text); } catch (e) { failed(e); r = { pick: -1, lines: [] }; } if (g !== guide) return { guide: guideView(), lines: [] }; lines = r.asked ? r.lines : r.pick >= 0 ? guides.pick(g, r.pick) : guides.lost(g); }
+      }
+      guideDone(); chatted(true, lines.join('')); return { guide: guideView(), lines };
     },
     async review(b) {
       const beat = lesson().beats[Number(b.i)], f = beat && beat.type === 'write' && inRoot(beat.file); if (!f) throw bad(404, '没找到这个文件');
@@ -262,17 +319,17 @@ function makeClassroom(d, o = {}) {
       else if (yet >= 0) lines = [`「${beat.form[yet].title.replace(/^\d+[.、]\s*/, '')}」这一格，你写的是还没做。`, beat.form[yet].help || '先回到前面那一步试一次，再把看到的写下来。', '交作业的时候会看这一格，补上再往下走。'];
       else if (c && !c.ok) { const parts = c.hint.split(/[；;]\s*/).filter(Boolean); lines = [parts.length > 1 ? `每一格都写了，还有 ${parts.length} 处要补。先补这一处：${parts[0]}` : '每一格都写了。还有一处要补：' + c.hint]; }
       else { const k = unitId + b.i, first = !praised.has(k); praised.add(k); lines = []; if (first) try { lines = await brain.praise(brief(), beat.title, values.join('\n\n')); } catch (e) { failed(e); } lines.push('写得可以了，点「继续」往下走。'); }
-      lines = lines.map((x) => fill(x)); chatted(true, lines.join('')); return { lines };
+      lines = lines.map((x) => fill(x)); chatted(true, lines.join('')); const more = empty.length ? {} : stuckAgain(Number(b.i), !c || c.ok); return more.guide ? { guide: more.guide, lines: [...lines, ...more.lines] } : { lines };
     },
-    async path(b) { if (b.path === 'pro' || b.path === 'basic') { const was = lesson() && lessonFile(unitId); d.setPath(b.path); if (mem.profile) mem.profile.path = b.path; const l = lesson(); if (l) prog().at = lessonFile(unitId) === was ? Math.min(prog().at, l.beats.length - 1) : 0; save(); await runCheck(); } return {}; },
+    async path(b) { if (b.path === 'pro' || b.path === 'basic') { guide = null; const was = lesson() && lessonFile(unitId); d.setPath(b.path); if (mem.profile) mem.profile.path = b.path; const l = lesson(); if (l) prog().at = lessonFile(unitId) === was ? Math.min(prog().at, l.beats.length - 1) : 0; save(); await runCheck(); } return {}; },
     async finish() { const p = prog(); p.done = true; p.doneAt = p.doneAt || now(); save(); await remember(1); push(); return {}; },
     async act(b) {
       const l = lesson();
-      if (b.do === 'check') { await runCheck(); return {}; }
+      if (b.do === 'check') { await runCheck(); const i = prog().at, w = l.beats[i].type === 'task' && l.beats[i].want && l.beats[i].want.check; return w && !b.quiet ? stuckAgain(i, [].concat(w).every((t) => (checks || []).some((c) => c.title === t && c.ok))) : {}; }
       if (b.do === 'submit') return (await d.act('submit', { source: l.source })) || {};
 if (b.do === 'run') {
         const i = Number(b.i), beat = l.beats[i], own = beat && (beat.run || beat.cmd) && (!b.file || b.file === beat.file); if (!own && (!runnable(b.file) || !inRoot(b.file))) throw bad(400, '这个文件不能直接运行');
-        const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); return { ok: r.ok, out: sayStep(String(r.out || '').slice(-8000), lesson().beats) };
+        const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); const w = own && beat.want && beat.want.check, ok = w && [].concat(w).every((t) => (checks || []).some((c) => c.title === t && c.ok)); return { ok: r.ok, out: sayStep(String(r.out || '').slice(-8000), lesson().beats), ...(w && (ok || r.ok) ? stuckAgain(i, ok) : {}) };
       }
       if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !(beat.chat || (beat.serve && beat.cmd))) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
       if (b.do === 'type') { if (!live) throw bad(409, '它已经停了，点「重新开始」。'); live.write(str(b.text, 1000)); return {}; }
@@ -296,8 +353,12 @@ if (b.do === 'run') {
     const send = (o) => { if (!res.writableEnded) res.write(`data: ${JSON.stringify(o)}\n\n`); };
     const stop = new AbortController(); res.on('close', () => stop.abort());
     try {
+      const here = lesson().beats[prog().at] || {}, x0 = b.view !== 'plan' && here.type === 'page' && guides.DUNNO.test(text) && ladderAt(here);
+      if (x0 && !guide && !helped()[x0.id]) { chatted(false, text); const lines = [guides.OPEN.dunno, guideStart(x0, 'chat')]; for (const t of lines) send({ say: t }); send({ guide: guideView() }); chatted(true, lines.join('')); return void res.end(); }
       const r = await brain.chat(brief(keepLines(b.screen), str(b.view, 10)), text, send, stop.signal); chatted(false, text);
       if (r.go && (!JUMP.test(text) || r.go === brief().lesson.steps[brief().beat.step])) r.go = ''; // 模型有时没人叫也换步：他没说要跳，就留在原地
+      const x1 = !guide && !r.book && !r.go && r.guide && ladderList().find((x) => x.id === r.guide);
+      if (x1) { const first = /不|没/.test(text) ? guides.OPEN.dunno : guides.OPEN.chat, q = guideStart(x1, 'chat'); for (const t of [first, q]) { send({ say: t }); r.said.push(t); } send({ guide: guideView() }); r.draw = r.code = null; }
       if (r.draw) { send({ draw: r.draw }); event('draw', prog().at, r.draw.title); }
       if (r.book) send({ book: true });
       if (r.go) { const l = lesson(), i = l.beats.findIndex((x) => l.steps[x.step] === r.go); if (i >= 0 && i !== prog().at) send({ go: i }); }
@@ -366,7 +427,7 @@ if (b.do === 'run') {
   }
 
   /** 换了登录的人：换成那个人的记忆，别把上一个人的带过去 */
-  function sync() { const k = d.learnerKey(); if (k === who) return; who = k; mem = cleanMemory(d.load(k)); checks = null; modelOk = true; }
+  function sync() { const k = d.learnerKey(); if (k === who) return; who = k; guide = null; mem = cleanMemory(d.load(k)); checks = null; modelOk = true; }
 
   d.onChange(() => { if (d.setup().step === 'ready') { sync(); pickUnit(want); if (!checks) runCheck().catch(() => {}); } push(); });
   /** 从服务器取回来的记忆（换了电脑）：比本机的新才用 */

@@ -141,7 +141,7 @@ ${s.plan || '还没排'}
 
 现在这一步：${s.view === 'plan' ? '他正在看学习计划，这一节还没开始。' : ''}${(l.steps || [])[b.step] || ''},${b.title || b.ask || ''}
 ${b.type && l.beats[s.at + 1] && s.view !== 'plan' ? `这一步之后是：${(l.steps || [])[l.beats[s.at + 1].step] || ''},${l.beats[s.at + 1].title || l.beats[s.at + 1].ask || ''}。要说接下来做什么，只能说这个。\n` : ''}大屏上现在有：${s.view === 'plan' ? '学习计划，和「开始上课」按钮。' : onScreen(b)}
-让他动手时，只能说大屏上现在有的东西。这里没有「右上角的三角键」，也不用打开别的软件。后面几步的事，走到了再做。
+让他动手时，只能说大屏上现在有的东西。这里没有「右上角的三角键」，也不用打开别的软件。后面几步的事，走到了再做。还没做出来的东西，不要说成已经有了。
 <资料 名="他做到哪了">
 ${s.progress}
 </资料>
@@ -164,6 +164,16 @@ const JUDGE = {
   name: 'judge', description: '判断他的回答，并对他说一段话',
   input_schema: { type: 'object', required: ['ok', 'reply'], properties: { ok: { type: 'boolean', description: '意思到了就是 true,不要求用词准确；只说「是」「不知道」、答反了、没有说原因，都是 false' }, reply: { type: 'string', description: '对他说的话，1 到 3 句。true:肯定他说对的地方，补上最关键的一点。false:先肯定对的部分，再给一个提示，不说出答案' } } },
 };
+/** 他用自己的话答小问题：只判断是哪个选项的意思，回应用提前写好的 */
+const HEAR = {
+  name: 'hear', description: '听懂他说的是哪一个选项的意思',
+  input_schema: { type: 'object', required: ['pick', 'asked'], properties: { pick: { type: 'integer', description: '他的意思最接近第几个选项，从 1 开始。都不是，或者他没有回答，填 0。不要因为哪个对就往哪个靠' }, asked: { type: 'boolean', description: '他没有回答，而是在问别的问题、聊别的事，才是 true' }, reply: { type: 'string', description: 'asked 是 true 时才写：用一两句话回答他，不说出小问题的答案' } } },
+};
+/** 他这句话要不要一步一步引导。单独问一次：和聊天放在一起问，模型会把心里话也说出来 */
+const guideTool = (list) => ({
+  name: 'route', description: '判断他这句话是不是没弄懂下面某个知识点',
+  input_schema: { type: 'object', required: ['id'], properties: { id: { type: 'string', enum: ['none', ...list.map((x) => x.id)], description: `他说某个知识点不懂、没明白、想不通，或者话里对它有明显的误会，填它的名字。只是好奇多问一句、打招呼、问进度、想跳过、问怎么操作，或者登录、安装、报错、按钮没反应、页面打不开，都填 none。他明说「不懂」「没明白」某个知识点，一定填它；没提到哪个知识点又拿不准，填 none。\n${list.map((x) => `${x.id}：${x.title}（${x.ask}）`).join('\n')}` } } },
+});
 const BOOK = { name: 'book_teacher', description: '帮他约高老师一对一的时间。他说想约老师、想找真人老师、想开会时用。你自己不能定时间，也不要承诺能约到。', input_schema: { type: 'object', properties: {} } };
 const goTool = (steps) => ({ name: 'go_to_step', description: '把大屏切到这一节的另一步。只在他明确说想跳过、想快一点、想回去看时用。切过去以后再讲那一步。', input_schema: { type: 'object', required: ['step'], properties: { step: { type: 'string', enum: steps } } } });
 /** 每种步骤，屏幕上现在有什么。阿码只能让他做这里有的 */
@@ -190,20 +200,30 @@ function makeBrain(usage, getConf) {
     if (m.length && m[m.length - 1].role === 'user') m[m.length - 1].content += '\n' + last; else m.push({ role: 'user', content: last });
     return m;
   };
+  const which = async (conf, s, text, signal) => { const r = await callModel(conf, { system: systemFor(s), maxTokens: 60, timeout: 6000, tools: [guideTool(s.guides)], tool: 'route', messages: turns(s.chat, `(课堂安排)他说：\n<他说>\n${text}\n</他说>\n用 route 判断。`), signal }); const id = String(((r.tools.find((t) => t.name === 'route') || {}).input || {}).id || ''); return s.guides.some((x) => x.id === id) ? id : ''; };
   return {
     /** 自由聊天：边想边说；可以画图、投代码 */
     async chat(s, text, on, signal) {
-      const conf = await getConf(); const v = speak((x) => on({ say: x }));
+      const conf = await getConf(); let held = (s.guides || []).length ? [] : null; const v = speak((x) => (held ? held.push(x) : on({ say: x }))); // 知道要不要引导以前，先不说出口
+      const stop = new AbortController(), off = () => stop.abort(); if (signal) { if (signal.aborted) off(); else signal.addEventListener('abort', off); }
+      let guide = ''; const wait = held ? which(conf, s, text, stop.signal).catch(() => '').then((id) => { if (id) { guide = id; held = []; off(); return; } const h = held; held = null; for (const x of h) on({ say: x }); }) : null, none = { said: [], book: false, go: '', draw: null, code: null };
       const system = systemFor(s) + `\n可以投的代码文件：${s.files.join('、')}`, tools = [DRAW, SHOW, BOOK, goTool([...new Set(s.lesson.steps || [])])];
-      let r = await callModel(conf, { system, messages: turns(s.chat, text), tools, onText: v.text, signal }); v.end();
+      let r; try { r = await callModel(conf, { system, messages: turns(s.chat, text), tools, onText: v.text, signal: stop.signal }); v.end(); } catch (e) { await wait; if (guide) return { ...none, guide }; throw e; }
+      await wait; if (guide) return { ...none, guide };
       if (r.text.trim() && !v.all.length && !r.tools.length && !v.promised()) { r = await callModel(conf, { system, messages: turns(s.chat, text + '\n(课堂安排：直接对他说，称呼他「你」，只写说出口的话。)'), tools, onText: v.text, signal }); v.end(); } // 整段都是心里话：再要一次
-      return { said: v.all, book: r.tools.some((t) => t.name === 'book_teacher') || v.promised(), go: String(((r.tools.find((t) => t.name === 'go_to_step') || {}).input || {}).step || ''), draw: parseDraw((r.tools.find((t) => t.name === 'draw') || {}).input), code: (r.tools.find((t) => t.name === 'show_code') || {}).input || null };
+      return { said: v.all, guide: '', book: r.tools.some((t) => t.name === 'book_teacher') || v.promised(), go: String(((r.tools.find((t) => t.name === 'go_to_step') || {}).input || {}).step || ''), draw: parseDraw((r.tools.find((t) => t.name === 'draw') || {}).input), code: (r.tools.find((t) => t.name === 'show_code') || {}).input || null };
     },
     /** 同一个问题，两个全新的对话 */
     async twice(q) { const conf = await getConf(); const one = () => callModel(conf, { system: '用中文回答，不超过 80 个字。不用 Markdown。', maxTokens: 400, timeout: 30000, messages: [{ role: 'user', content: q }] }).then((r) => r.text.replace(/[*#`]/g, '').trim().slice(0, 500)); const [a, b] = await Promise.all([one(), one()]); if (!a || !b) throw new Error('empty'); return { a, b }; },
-    async judge(s, beat, text) {
-      const conf = await getConf();
-      const ask = () => callModel(conf, { system: systemFor(s), maxTokens: 500, timeout: 20000, tools: [JUDGE], tool: 'judge', messages: [{ role: 'user', content: `(课堂安排)你问了他：「${beat.ask}」\n意思到了的标准：${beat.good}\n<他的回答>\n${text}\n</他的回答>\n用 judge 给出判断。他没说过的想法，不要算到他头上。只有能指出他原话里哪几个字对，才说他对了一半；不沾边就直接说不是，再给一个提示。` }] });
+    async hear(s, q, options, text) {
+      const conf = await getConf(), r = await callModel(conf, { system: systemFor(s), maxTokens: 300, timeout: 15000, tools: [HEAR], tool: 'hear', messages: [{ role: 'user', content: `(课堂安排)你问了他一个小问题：「${q}」\n选项：\n${options.map((o, i) => `${i + 1}. ${o}`).join('\n')}\n<他说>\n${text}\n</他说>\n用 hear 说出他的意思是第几个。` }] });
+      const x = (r.tools.find((t) => t.name === 'hear') || {}).input || {}, n = Number(x.pick), v = speak(() => {}, 2); if (typeof x.reply === 'string') { v.text(x.reply); v.end(); }
+      return { pick: Number.isInteger(n) && n >= 1 && n <= options.length ? n - 1 : -1, asked: (x.asked === true || x.asked === 'true') && v.all.length > 0, lines: v.all };
+    },
+    /** ladder：没答对时会接着一步步问他，这里顺便选从哪一步问起 */
+    async judge(s, beat, text, ladder) {
+      const conf = await getConf(), tool = ladder ? { ...JUDGE, input_schema: { type: 'object', required: ['ok', 'reply'], properties: { ...JUDGE.input_schema.properties, reply: { type: 'string', description: '对他说的话。true:1 到 3 句，肯定他说对的地方，补上最关键的一点。false:只写「还差一点」，后面会一步一步问他' }, from: { type: 'integer', description: `ok 是 false 时才写：他最早卡在哪一步。拿不准填 1。${ladder.steps.map((x, i) => `${i + 1}=${x.when || x.ask}`).join('；')}` } } } } : JUDGE;
+      const ask = () => callModel(conf, { system: systemFor(s), maxTokens: 500, timeout: 20000, tools: [tool], tool: 'judge', messages: [{ role: 'user', content: `(课堂安排)你问了他：「${beat.ask}」\n意思到了的标准：${beat.good}\n<他的回答>\n${text}\n</他的回答>\n用 judge 给出判断。${s.tries ? '' : '这是他第一次回答这个问题，不要说他改口了、改对了。'}${ladder ? '' : '他没说过的想法，不要算到他头上。只有能指出他原话里哪几个字对，才说他对了一半；不沾边就直接说不是，再给一个提示。'}` }] });
       // 模型偶尔不按格式答（150 次里约 4 次），再问一次
       let j = {}, good = false;
       for (let k = 0; k < 2 && !good; k++) {
@@ -213,7 +233,7 @@ function makeBrain(usage, getConf) {
       }
       if (!good) throw new Error('no_judge');
       const v = speak(() => {}, 4); v.text(j.reply); v.end();
-      return { ok: j.ok, lines: v.all };
+      return { ok: j.ok, lines: ladder && !j.ok ? [] : v.all, from: Math.max(0, (Number(j.from) || 1) - 1) };
     },
     /** 看他写的记录：够不够由检查说了算，这里只说一处写得好的，不挑毛病 */
     async praise(s, name, answers) {

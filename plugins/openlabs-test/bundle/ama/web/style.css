@@ -94,6 +94,14 @@ details summary{cursor:pointer;color:var(--green);padding:6px 0}a.btn2{text-deco
 .line{width:100%;max-width:560px;font:inherit;padding:13px 18px;border:2px solid var(--line);border-radius:16px;background:#fff;color:var(--ink)}.line:focus{outline:none;border-color:var(--green)}
 .cal{flex:1;width:100%;min-height:560px;border:0;border-radius:20px}
 
+/* 一步一步引导 */
+.guide{gap:22px;width:100%}.guide .reply p+p{margin-top:6px}.opt:disabled{opacity:.45;cursor:default}
+.gflow,.gcols{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:12px 34px}.gflow li,.gcols li{flex:1 1 150px;min-width:0;position:relative;background:var(--mist);border-radius:20px;padding:16px 20px;display:flex;flex-direction:column;gap:4px;font-size:18px;overflow-wrap:anywhere}.gflow b,.gcols b{font-size:20px}
+.gflow li:not(:last-child)::after{content:"→";position:absolute;right:-28px;top:50%;transform:translateY(-50%);font-size:24px;color:var(--soft)}.gcols{gap:12px}
+.gbars{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;max-width:640px}.gbars li{display:grid;grid-template-columns:7em 1fr 4.5em;gap:14px;align-items:center;font-size:19px}.gbars i{height:22px;border-radius:8px;background:var(--green)}.gbars b{font-weight:500}
+.gstrip{display:flex;flex-wrap:wrap;gap:8px;font-size:20px}.gstrip span{padding:10px 16px;border-radius:14px;background:var(--sun)}.gstrip .out{background:none;border:2px dashed var(--line);color:var(--soft)}.gstrip small{display:block;font-size:15px;color:var(--soft)}
+.gflow .hid,.gcols .hid,.gstrip .hid{background:none;border:2px dashed #9fb8a8;color:var(--soft)}.gbars .hid i{background:var(--leaf)}
+
 /* 学习记录、计划 */
 .points{list-style:none;margin:0;padding:0}
 .points li{display:grid;grid-template-columns:1fr auto;gap:4px 20px;padding:17px 0;border-top:1px solid var(--line);font-size:21px}.points li:first-child{border:0}
@@ -117,7 +125,7 @@ details summary{cursor:pointer;color:var(--green);padding:6px 0}a.btn2{text-deco
   .top{flex-wrap:wrap;gap:10px 16px;padding:12px 0 0}.steps{order:3;flex-basis:100%}.steps li{font-size:0;padding:0}.steps li.on{font-size:15px;padding-top:6px}.name{flex:1}
   .ama canvas,.ama .flat{flex:none;height:230px}.talk{max-height:none}.board{padding:26px 20px 12px;overflow:visible}.foot{padding:14px 20px 22px;flex-wrap:wrap}.foot .soft{flex-basis:100%}
   .two,.vs{grid-template-columns:1fr}.big{font-size:28px}.code{max-height:60vh}
-  .bench{flex-direction:column}.edit{min-height:320px}.files{flex:none;max-height:180px}.out{min-height:200px}
+  .gflow{flex-direction:column;gap:30px}.gflow li{flex:none}.gflow li:not(:last-child)::after{content:"↓";right:auto;left:28px;top:auto;bottom:-32px;transform:none}.bench{flex-direction:column}.edit{min-height:320px}.files{flex:none;max-height:180px}.out{min-height:200px}
   .door{grid-template-columns:1fr;grid-template-rows:46vh auto;padding:0 22px 30px}.door .big{font-size:38px}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}

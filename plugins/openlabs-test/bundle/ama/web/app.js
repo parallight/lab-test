@@ -78,6 +78,7 @@ async function ask(text) {
 function got(m) {
   if (m.say) { face.thinking = false; line(m.say); }
   if (m.book) openBook(true);
+  if (m.guide) openGuide(m);
   if (Number.isInteger(m.go)) jump(m.go, true);
   if (m.drawing) { ui.drawing = true; drawStage(); }
   if (m.draw) { ui.drawing = false; ui.extra = { type: 'draw', ...m.draw }; drawStage(); }
@@ -219,15 +220,17 @@ function drawStage() {
   if (view === 'intake') return intake(); if (view === 'plan') return plan(); if (view === 'record') return record(); if (view !== 'lesson') return;
   const b = beat(); if (!b) return;
   if (ui.extra || ui.drawing) return extra();
+  if (st.guide) return guide();
   ({ guess, page, code, task, answer, write, path, submit, wrap, model })[b.type](b);
 }
 /** quiet：阿码正说着话切过去，别打断它 */
 const jump = async (i, quiet) => { if (ui.wb && !(await ui.wb.save())) return; st.at = i; await post('at', { i }).catch(() => {}); if (!quiet) { hush(); await refresh(); return go('lesson'); } ui = {}; await refresh(); drawTop(); drawStage(); };
-const forward = async () => { const i = st.at; if (ui.wb && !(await ui.wb.save())) return; await ui.saving; hush(); if (i + 1 < st.unit.beats.length) { await post('at', { i: i + 1 }).catch(() => {}); st.at = i + 1; } go('lesson'); };
+const forward = async () => { const i = st.at; if (ui.wb && !(await ui.wb.save())) return; await ui.saving; hush(); st.guide = null; if (i + 1 < st.unit.beats.length) { const r = await post('at', { i: i + 1 }).catch(() => ({})); st.at = i + 1; if (r.guide) { st.guide = r.guide; guideSay = r.lines; } } go('lesson'); };
 const nav = (label, off, note) => [st.at ? h('button', { class: 'link', onclick: async () => { hush(); st.at--; await post('at', { i: st.at }).catch(() => {}); go('lesson'); } }, '上一步') : null, h('span', { class: 'soft' }, note || ''), primary(label, forward, off)];
 async function enter() {
   if (view !== 'lesson') { if (view === 'plan') speak(st.plan?.fits === false ? ['时间有点紧，不过没关系。', '我把最重要的排在了前面。'] : ['我按你的时间排好了。', '每次学一节就好，不用赶。']); if (view === 'record') speak(over ? ['今天就到这儿，辛苦了。', '这一页可以关掉，下次说一声「开始上课」就行。'] : ['这里记着你学会了什么，也记着我对你的了解。', '哪里不对，直接改掉。']); return; }
   const b = beat(); if (!b) return;
+  if (st.guide) { speak(guideSay || [st.guide.ask || '我们接着刚才的来。']); guideSay = null; return; }
   const plain = b.say.map((s) => fill(s));
   // 课程里按职业写好的比方，插在最后一句前面。不现编：编出来的常常不对
   const like = b.like?.[st.profile?.job];
@@ -291,7 +294,7 @@ function workbench({ file, find, run: canRun, list, input }) {
   w.changed = async (f) => { if (f === w.file && !w.dirty) { const top = code.scrollTop; await load(w.file).catch(() => {}); code.scrollTop = top; } };
   w.run = async () => {
     runBtn.disabled = true; runBtn.textContent = '正在运行…'; out.hidden = false; out.textContent = '';
-    try { if (await w.save()) { const r = await post('act', { do: 'run', file: w.file, i: st.at, input: arg?.value }); ui.ran = (ui.ran || 0) + 1; if (r.ok && ui.done && beat().type === 'code') ui.done.textContent = '继续'; out.textContent = tidy(r.out) || '（没有输出）'; out.classList.toggle('bad', !r.ok); if (!r.ok) ask1('我运行 ' + w.file + ' 报错了，帮我看看是哪里不对。', r.out); } } catch (e) { out.textContent = e.message; }
+    try { if (await w.save()) { const r = await post('act', { do: 'run', file: w.file, i: st.at, input: arg?.value }); ui.ran = (ui.ran || 0) + 1; if (r.ok && ui.done && beat().type === 'code') ui.done.textContent = '继续'; out.textContent = tidy(r.out) || '（没有输出）'; out.classList.toggle('bad', !r.ok); if (r.guide) { await w.save(); openGuide(r); speak(r.lines); return; } if (!r.ok) ask1('我运行 ' + w.file + ' 报错了，帮我看看是哪里不对。', r.out); else if (beat().want?.check) { await refresh().catch(() => {}); const c = [].concat(beat().want.check).map(checkOf).find((x) => x && !x.ok); if (c) speak(['跑好了，这一步还差一点。', c.hint]); } } } catch (e) { out.textContent = e.message; }
     runBtn.disabled = false; runBtn.textContent = '▶ 再运行一次'; if (!ui.extra) drawStage();
   };
   ta.addEventListener('input', () => { w.dirty = true; hot = -1; draw(); state.textContent = '正在保存…'; clearTimeout(w.saving); w.saving = setTimeout(() => w.save(), 900); });
@@ -330,7 +333,7 @@ async function booked() { const k = ui.bk; if (!k || k.step === 'done') return; 
 addEventListener('message', (e) => { if (e.origin === 'https://calendly.com' && ui.cal && e.source === ui.cal.contentWindow && e.data?.event === 'calendly.event_scheduled') booked(); });
 
 /** 命令行里为了对齐补的空格，在窄的地方会把一行拆成两行 */
-const tidy = (t) => String(t || '').replace(/(█) {2,}/g, '$1  ');
+const tidy = (t) => String(t || '').replace(/\*\*([^*\n]+)\*\*/g, '$1').replace(/(█) {2,}/g, '$1  ');
 /* 别的几种动手：一条写好的命令、和程序对话、交给代码助手做、去别的网站做 */
 function command(b) {
   const r = runsOf(b), done = b.want ? r.done : ui.ran > 0;
@@ -377,7 +380,7 @@ function chatWith(b) {
 function handOver(b) {
   const done = b.want ? runsOf(b).done : true;
   if (!ui.hand) {
-    const text = b.prompt ? fill(b.prompt) : '', copy = text ? h('button', { class: 'btn2', type: 'button', onclick: async (e) => { const x = e.currentTarget; try { await navigator.clipboard.writeText(text); x.textContent = '复制好了'; } catch { getSelection().selectAllChildren(box); x.textContent = '已经选中，按 Ctrl/⌘ + C'; } } }, '复制这段话') : null, box = text ? h('pre', { class: 'out', ...tid('prompt') }, text) : null;
+    const text = b.prompt ? (b.prompt_said && st.said ? b.prompt_said.replace('{said}', () => st.said) : fill(b.prompt)) : '', copy = text ? h('button', { class: 'btn2', type: 'button', onclick: async (e) => { const x = e.currentTarget; try { await navigator.clipboard.writeText(text); x.textContent = '复制好了'; } catch { getSelection().selectAllChildren(box); x.textContent = '已经选中，按 Ctrl/⌘ + C'; } } }, '复制这段话') : null, box = text ? h('pre', { class: 'out', ...tid('prompt') }, text) : null;
     const url = b.link && /^https:\/\//.test(b.link) ? h('a', { class: 'btn2', href: b.link, target: '_blank', rel: 'noopener noreferrer' }, '打开 ' + new URL(b.link).host) : null;
     ui.hand = true; el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, box, h('div', { class: 'acts' }, copy, url, b.want ? h('button', { ...tid('check'), class: 'btn2', type: 'button', onclick: () => post('act', { do: 'check' }).then(refresh).then(() => { ui.checked = true; drawStage(); }) }, '做完了，检查一下') : null), text ? h('p', { class: 'soft' }, '把它粘给你的代码助手。课程文件夹：' + st.folder) : null], [el.foot = h('div', { class: 'foot2' })]);
   }
@@ -401,7 +404,7 @@ function task(b) {
   const how = b.how[Math.min(r.count ? 1 : 0, b.how.length - 1)];
   if (!ui.wb) { ui.wb = workbench({ file: b.file, find: b.find, run: true, input: b.input }); el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, ui.wb.el], [el.foot = h('div', { class: 'foot2' })]); }
   const still = b.want?.check && !b.run && !b.cmd; // 只写不运行的一步：靠检查才知道对不对
-  el.hint.replaceChildren(h('i', { class: r.done && !r.free ? 'ok' : '' }), h('span', {}, r.done ? tell : tell + how, !r.done && (still || r.count) ? lackOf(b) : null, !r.done && still ? recheck('再检查一次') : null, b.try && (b.want ? !r.done && (r.count || !b.run) : true) ? h('span', { class: 'try' }, '不想自己写？点一个替你换好：', b.try.map((t) => h('button', { class: 'opt', type: 'button', onclick: () => (t.set ? ui.wb.fill(t.set) : ui.wb.swap(t.find || b.find, t.line)) }, t.name))) : null)); el.foot.replaceChildren(...nav(b.next, !r.done).filter(Boolean));
+  el.hint.replaceChildren(h('i', { class: r.done && !r.free ? 'ok' : '' }), h('span', {}, r.done ? tell : tell + how, !r.done && (still || r.count) ? lackOf(b) : null, !r.done && still ? recheck('再检查一次') : null, b.try && (b.want ? !r.done && (r.count || !b.run || b.want.check) : true) ? h('span', { class: 'try' }, '不想自己写？点一个替你换好：', b.try.map((t) => h('button', { class: 'opt', type: 'button', onclick: () => (t.set ? ui.wb.fill(t.set) : ui.wb.swap(t.find || b.find, t.line)) }, t.name))) : null)); el.foot.replaceChildren(...nav(b.next, !r.done).filter(Boolean));
 }
 /** 同一个问题，问真的 AI 两遍：两次都是全新的对话 */
 function twice(b) {
@@ -414,17 +417,46 @@ function answer(b) {
   const send = async (text) => {
     text = text.trim(); if (!text || ui.busy) return; ui.busy = true; ui.mine = text; hush(); const mine = run; face.thinking = true; talk = { you: text, lines: [], now: -1, live: false }; drawTalk(); drawStage();
     let r; try { r = await post('answer', { i: st.at, text }); } catch (e) { r = { ok: null, lines: [e.message] }; }
-    if (mine !== run) return; face.thinking = false; ui.busy = false; ui.ok = r.ok; ui.tries = (ui.tries || 0) + 1; ui.hint = r.lines.map((s) => s.replace(EMO, '')).join(''); speak(r.lines, { you: text }); drawStage();
+    if (mine !== run) return; face.thinking = false; ui.busy = false; ui.ok = r.ok; ui.tries = (ui.tries || 0) + 1; ui.hint = r.lines.map((s) => s.replace(EMO, '')).join(''); if (r.guide) st.guide = r.guide; speak(r.lines, { you: text }); drawStage();
   };
   ui.onAnswer = ui.ok ? null : send;
   const area = h('textarea', { class: 'area', 'aria-label': '你的回答', placeholder: '写一两句就好。也可以点左边的「说话」，直接说给我听。', oninput: (e) => { ui.mine = e.target.value; } }); area.value = ui.mine || '';
   stage([h('div', { class: 'mid', style: 'width:100%' }, h('h1', { class: 'big' }, fill(b.ask)), area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => send(area.value) }, ui.busy ? '阿码在看…' : ui.tries ? '改好了，再看看' : '说给阿码听')), ui.hint ? h('p', { class: 'reply', role: 'status' }, ui.hint) : null)],
     nav(b.next, !ui.tries, ui.tries && !ui.ok ? '想再试一次也行，想往下走也行' : ''));
 }
+/* ---- 答不上来时的引导：一次一个小问题，配一张图。随时能「直接告诉我」或者先往下走 ---- */
+let guideSay = null;
+function openGuide(m) { st.guide = m.guide; ui = {}; drawTop(); drawStage(); }
+/** 图里还没想通的那几块先盖住，想通一步露出一块 */
+function guidePic(p) {
+  const top = Math.max(1, ...p.items.map((x) => x.v || 0));
+  if (p.kind === 'bars') return h('ul', { class: 'gbars' }, p.items.map((x) => h('li', { class: x.hidden ? 'hid' : '' }, h('span', {}, x.hidden ? '？' : x.n), h('i', { style: 'width:' + (x.hidden ? 12 : Math.round((x.v / top) * 100)) + '%' }), h('b', {}, x.hidden ? '' : x.t || ''))));
+  if (p.kind === 'strip') return h('div', { class: 'gstrip' }, p.items.map((x) => h('span', { class: x.hidden ? 'hid' : x.out ? 'out' : 'in' }, x.hidden ? '？' : x.n, !x.hidden && x.t ? h('small', {}, x.t) : null)));
+  return h('ol', { class: p.kind === 'cols' ? 'gcols' : 'gflow' }, p.items.map((x) => h('li', { class: x.hidden ? 'hid' : '' }, h('b', {}, x.hidden ? '？' : x.n), !x.hidden && x.t ? [].concat(x.t).map((t) => h('span', {}, t)) : null)));
+}
+function guide() {
+  const g = st.guide, over = g.stage === 'end', own = g.stage === 'own';
+  const send = async (body, you) => {
+    if (ui.busy) return; ui.busy = true; hush(); const mine = run; face.thinking = true; talk = { you: you || '', lines: [], now: -1, live: false }; drawTalk(); drawStage();
+    let r; try { r = await post('guide', body); } catch (e) { r = { guide: st.guide, lines: [e.message] }; }
+    ui.busy = false; if (mine !== run) return; face.thinking = false; if (r.guide?.ask !== g.ask) ui.gtext = ''; st.guide = r.guide; if (!r.guide) return leave(); speak(r.lines, { you }); drawStage(); if (r.guide.stage === 'end') refresh().catch(() => {});
+  };
+  const leave = () => { st.guide = null; if (g.from === 'answer') return forward(); if (g.from === 'review') return go('lesson'); hush(); ui = {}; drawTop(); drawStage(); };
+  const close = async (what) => { await post('guide', { do: what }).catch(() => {}); leave(); };
+  ui.onAnswer = over ? null : (t) => send({ text: t }, t);
+  const area = own ? h('textarea', { class: 'area', 'aria-label': '你的回答', placeholder: '写一两句就好。也可以点左边的「说话」，直接说给我听。', oninput: (e) => { ui.gtext = e.target.value; } }) : null; if (area) area.value = ui.gtext || '';
+  stage([h('div', { class: 'mid guide', ...tid('guide') }, h('p', { class: 'soft' }, g.stage === 'review' ? '回头看一眼' : '一步一步想：' + g.title), g.pic ? guidePic(g.pic) : null,
+    g.tell.length ? h('div', { class: 'reply' }, g.tell.map((t) => h('p', {}, t))) : null,
+    over ? h('h1', {}, ['told', 'left'].includes(g.end) ? (g.review ? '这一点记在学习记录里了。' : '先记到这儿，过一会儿我再问你一次。') : g.end === 'kept' ? '还记得，很好。' : g.end === 'open' ? '先往下走。' : '你自己想出来了。') : h('h1', { class: 'big' }, fill(g.ask)),
+    over ? null : own ? [area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => { if (area.value.trim()) send({ text: area.value }, area.value); } }, ui.busy ? '阿码在看…' : '说给阿码听'))]
+      : h('div', { class: 'opts' }, g.options.map((o, n) => h('button', { class: 'opt', disabled: !!ui.busy || g.tried.includes(o), onclick: () => send({ n }, o) }, o))))],
+  over ? [h('span', { class: 'soft' }), primary(g.from === 'answer' || g.from === 'review' ? '继续' : '回到课上', () => close('close'))]
+    : [h('button', { ...tid('guide-skip'), class: 'link', onclick: () => close('leave') }, '先往下走'), h('span', { class: 'soft' }, own ? '写一两句，或者说给我听。' : '点一个，或者说给我听。'), h('button', { ...tid('guide-tell'), class: 'btn2', disabled: !!ui.busy, onclick: () => send({ do: 'tell' }, '直接告诉我') }, '直接告诉我')]);
+}
 const checkOf = (title) => (st.checks || []).find((c) => c.title === title);
 /** 这一步的检查没过时，差在哪 */
 const lackOf = (b) => { const c = b.want?.check && [].concat(b.want.check).map(checkOf).find((x) => x && !x.ok); return c && c.hint ? h('span', { class: 'lack', ...tid('lack') }, '还差一点：' + c.hint) : null; };
-const recheck = (text) => h('button', { ...tid('check'), class: 'opt', type: 'button', onclick: async (e) => { const x = e.currentTarget; if (ui.wb && !(await ui.wb.save())) return; x.disabled = true; x.textContent = '正在检查…'; await post('act', { do: 'check' }).catch(() => {}); ui.checked = true; await refresh().catch(() => {}); drawStage(); } }, text);
+const recheck = (text) => h('button', { ...tid('check'), class: 'opt', type: 'button', onclick: async (e) => { const x = e.currentTarget; if (ui.wb && !(await ui.wb.save())) return; x.disabled = true; x.textContent = '正在检查…'; const r = await post('act', { do: 'check' }).catch(() => ({})); if (r.guide) { openGuide(r); speak(r.lines); return; } ui.checked = true; await refresh().catch(() => {}); drawStage(); } }, text);
 function write(b) {
   const setStatus = () => { const c = b.check ? checkOf(b.check) : { ok: !!el.full }; el.seen.className = 'seen' + (c?.ok ? ' ok' : ''); el.seen.replaceChildren(h('i', {}), h('span', {}, ui.err || (c?.ok ? '写完整了。' : ui.typed && c?.hint ? '还差一点：' + c.hint : '还没写完，慢慢来。写的内容会自动保存。'))); const next = el.foot.querySelector('[data-testid=ama-next]'); if (next) next.disabled = !c?.ok; else el.foot.replaceChildren(...nav(b.next, !c?.ok).filter(Boolean)); /* 不重画按钮：正要点下去的那一下不会丢 */
     if (c?.ok && ui.lacking) { ui.lacking = false; speak(['这样就写完整了，点「继续」往下走。']); } };
@@ -434,7 +466,7 @@ function write(b) {
   const save = () => (ui.saving = save1()); let t1 = false; // 点「继续」时要等这一次存完，不然刷新回来的还是上一步
   const save1 = async () => { clearTimeout(t); t1 = false; try { await post('form', { i: st.at, values: vals }); ui.err = ''; filled(); await refresh(); } catch (e) { ui.err = e.message; } if (beat() === b || beat()?.title === b.title) setStatus(); };
   const later = () => { clearTimeout(t); t1 = true; t = setTimeout(save, 900); };
-  const look = h('button', { class: 'btn2', onclick: async () => { look.disabled = true; look.textContent = '阿码在看…'; await save(); hush(); const mine = run; face.thinking = true; talk = { you: '', lines: [], now: -1, live: false }; drawTalk(); let r; try { r = await post('review', { i: st.at }); } catch (e) { r = { lines: [e.message] }; } look.disabled = false; look.textContent = '让阿码看看'; if (mine !== run) return; face.thinking = false; speak(r.lines); await refresh(); ui.lacking = b.check ? !checkOf(b.check)?.ok : !el.full; setStatus(); } }, '让阿码看看');
+  const look = h('button', { class: 'btn2', onclick: async () => { look.disabled = true; look.textContent = '阿码在看…'; await save(); hush(); const mine = run; face.thinking = true; talk = { you: '', lines: [], now: -1, live: false }; drawTalk(); let r; try { r = await post('review', { i: st.at }); } catch (e) { r = { lines: [e.message] }; } look.disabled = false; look.textContent = '让阿码看看'; if (mine !== run) return; face.thinking = false; speak(r.lines); await refresh(); if (r.guide) return openGuide(r); ui.lacking = b.check ? !checkOf(b.check)?.ok : !el.full; setStatus(); } }, '让阿码看看');
   const holder = h('div', { class: 'forms' }, h('p', { class: 'soft' }, '正在打开…'));
   stage([h('h1', {}, fill(b.title)), b.results ? (st.unit.id === 'next-word' ? h('p', { class: 'reply' }, results()) : Object.keys(st.tails || {}).length ? h('details', {}, h('summary', {}, '看刚才运行的结果'), h('pre', { class: 'out' }, Object.values(st.tails).pop())) : null) : null, holder, h('div', { class: 'acts' }, look), el.seen], [el.foot]); setStatus();
   const full = (v) => { el.full = b.form.every((f, n) => (vals[n] ?? v[n] ?? '').trim().length >= 10 || (f.options && (vals[n] ?? v[n]))); }; // 没有对应检查的一段：每格都写了就能往下
