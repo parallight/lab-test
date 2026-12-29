@@ -1,0 +1,234 @@
+'use strict';
+/**
+ * 课堂服务要用到的「外面的事」：登录、名单、课程文件、Python、交作业、记忆同步、声音、模型。
+ * 只用 Node 自带的模块。令牌、模型 key 只存在 ~/.parallight/ama/<站点>/（0600），不进网页、不进日志、不进工具结果。
+ */
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const cp = require('child_process');
+const crypto = require('crypto');
+const { extractCourse } = require('./untar');
+const { ensurePython, findPython } = require('./python');
+
+const SITES = ['https://openlabs.live', 'https://test.openlabs.live'];
+const COURSE = 'openlabs-agent-camp';
+const WIN = process.platform === 'win32';
+const b64 = (b) => b.toString('base64url');
+const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');
+const shown = (msg, status = 502) => Object.assign(new Error(msg), { shown: true, status });
+const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return null; } };
+function writePrivate(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`; fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' }); fs.renameSync(tmp, file); }
+/** 课程自带、学员不会改的文件：更新时总是换新。其余的只在学员没改过时才换 */
+const courseOwned = (rel) => /^(?:camp|grader|ama|mentor|intro)\/|(?:^|\/)(?:tests|video)\/|(?:^|\/)(?:homework|README)\.md$|rubric\.json$|^(?:AGENTS|CLAUDE)\.md$|^course\.json$/.test(rel);
+const siteOf = (base, dev) => { const s = String(base || '').replace(/\/+$/, ''); return SITES.includes(s) || (dev && /^http:\/\/127\.0\.0\.1:\d+$/.test(s)) ? s : SITES[0]; };
+
+function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env, folder, dev = env.AMA_DEV === '1' }) {
+  const dir = path.join(home, '.parallight', 'ama', new URL(site).host.replace(/[^a-z0-9.-]/gi, '_'));
+  const root = folder || path.join(home, 'OpenLabs', COURSE), api = site + '/lab/api';
+  const accountFile = path.join(dir, 'account.json'), ownFile = path.join(dir, 'model.json'), manifestFile = path.join(dir, 'course-files.json');
+  let account = null, pending = null, setup = { step: 'start', error: '' }, python = '', config = null, gateway = null, subs = {}, polling = new Set(), changed = () => {}, preparing = null, adopt = () => {};
+  const load = () => { const a = readJson(accountFile); account = a && typeof a.token === 'string' && a.site === site && Date.parse(a.expiresAt) > Date.now() ? a : null; };
+  load();
+  const learner = () => (account ? sha('ama:' + account.email).slice(0, 24) : 'nobody');
+  const set = (step, extra) => { setup = { step, error: '', ...extra }; changed(); };
+
+  async function call(p, { method = 'GET', body, raw, timeout = 30000, type, auth = true } = {}) {
+    const headers = { ...(auth && account ? { authorization: 'Bearer ' + account.token } : {}), ...(type || body !== undefined ? { 'content-type': type || 'application/json' } : {}) };
+    let r; try { r = await fetch(api + p, { method, headers, body: body === undefined ? undefined : type ? body : JSON.stringify(body), signal: AbortSignal.timeout(timeout), redirect: 'error' }); } catch (e) { throw shown('连不上 OpenLabs，检查一下网络再试。'); }
+    if (r.status === 401 && auth) { account = null; fs.rmSync(accountFile, { force: true }); set('signin', { error: '登录过期了，重新登录一次就好。' }); throw shown('登录过期了，重新登录一次就好。', 401); }
+    if (raw) return r;
+    const j = await r.json().catch(() => null); return { status: r.status, ok: r.ok && !!j && j.ok !== false, j: j || {} };
+  }
+
+  /* ---------- 登录：浏览器去 OpenLabs 登录，带着一次性码回到这台电脑（PKCE，码离开这里的 verifier 没用） ---------- */
+  function loginUrl(port) {
+    const verifier = b64(crypto.randomBytes(32)), state = b64(crypto.randomBytes(18)); pending = { verifier, state, at: Date.now() };
+    return `${site}/lab/alms/connect?${new URLSearchParams({ c: b64(crypto.createHash('sha256').update(verifier).digest()), s: state, r: 'local-' + port })}`;
+  }
+  async function redeem(code, state) {
+    const p = pending; if (!p || state !== p.state || Date.now() - p.at > 15 * 60000 || typeof code !== 'string') throw shown('这次登录不是从这里发起的，或者放太久了。回到课堂再点一次「登录」。', 400);
+    pending = null; const r = await call('/alms/auth/token', { method: 'POST', body: { code, verifier: p.verifier }, auth: false });
+    if (!r.ok || typeof r.j.token !== 'string') throw shown('登录没成功，回到课堂再点一次「登录」。', 400);
+    account = { site, token: r.j.token, email: String(r.j.email || ''), expiresAt: r.j.expiresAt }; writePrivate(accountFile, JSON.stringify(account)); gateway = null; subs = {};
+    prepare();
+  }
+  /** VS Code 插件里已经登录过：课堂里没人登录时直接用，不替换别人 */
+  function useAccount(a) {
+    if (account || !a || a.site !== site || typeof a.token !== 'string' || !/^alms1\.[\w.-]{20,4000}$/.test(a.token) || typeof a.email !== 'string' || !(Date.parse(a.expiresAt) > Date.now())) return false;
+    account = { site, token: a.token, email: a.email.slice(0, 200), expiresAt: a.expiresAt }; writePrivate(accountFile, JSON.stringify(account)); gateway = null; subs = {}; prepare(); return true;
+  }
+  function signOut() { account = null; gateway = null; subs = {}; fs.rmSync(accountFile, { force: true }); set('signin'); }
+
+  /* ---------- 课程文件：下载学员自己那份仓库的压缩包，不需要 git ---------- */
+  const hasCourse = () => { const c = readJson(path.join(root, 'course.json')); return !!c && c.id === COURSE && fs.existsSync(path.join(root, 'ama', 'outline.json')); };
+  /** later：下载好先放着，下次开课再换上 */
+  async function getCourse(later) {
+    const r = await call(`/alms/courses/${COURSE}/repo`, { method: 'POST', body: {}, timeout: 120000 });
+    if (r.status === 403) throw Object.assign(shown('这门课只给正式学员。用报名时留的邮箱登录试试。', 403), { member: false });
+    const m = r.ok && /^(https:\/\/)([^:@/]+):([^@/]+)@([^/]+)\/([^/]+)\/([^/]+?)(?:\.git)?$/.exec(String(r.j.cloneUrl || '')); if (!m) throw shown('课程文件这会儿拿不到，过一分钟再试。');
+    const repo = `${m[1]}${m[4]}/api/v1/repos/${m[5]}/${m[6]}`, url = repo + '/archive/main.tar.gz', headers = { authorization: 'Basic ' + Buffer.from(decodeURIComponent(m[2]) + ':' + decodeURIComponent(m[3])).toString('base64') };
+    let commit = ''; try { const x = await fetch(repo + '/branches/main', { headers, signal: AbortSignal.timeout(20000) }); commit = x.ok ? String((await x.json()).commit?.id || '') : ''; } catch (_) {}
+    if (commit && hasCourse() && (readJson(manifestFile) || {}).commit === commit) return; // 没变，不用再下
+    let buf; try { const x = await fetch(url, { headers, signal: AbortSignal.timeout(300000) }); if (!x.ok) throw new Error('HTTP ' + x.status); buf = Buffer.from(await x.arrayBuffer()); } catch (e) { log('course download: ' + (e.message || e)); throw shown('课程文件没下完，检查一下网络再试。'); }
+    if (later) { extractCourse(buf); fs.writeFileSync(nextFile, buf, { mode: 0o600 }); writePrivate(nextFile + '.json', JSON.stringify({ commit })); return; }
+    applyCourse(extractCourse(buf), commit);
+  }
+  /** files: Map<相对路径, Buffer>。学员改过的文件一律不动 */
+  function applyCourse(files, commit = '') {
+    const old = readJson(manifestFile) || {}, before = old.root === root && old.files ? old.files : {}, next = {}; let added = 0, updated = 0, kept = 0;
+    if (!files.has('course.json')) throw shown('课程文件不完整，再试一次。');
+    fs.mkdirSync(root, { recursive: true });
+    for (const [rel, data] of files) {
+      const full = path.join(root, ...rel.split('/')), h = sha(data); let cur = null; try { if (fs.lstatSync(full).isFile()) cur = fs.readFileSync(full); else continue; } catch (_) {}
+      if (cur && sha(cur) === h) { next[rel] = h; continue; }
+      if (cur && !courseOwned(rel) && before[rel] !== sha(cur)) { next[rel] = before[rel] || ''; kept++; continue; }
+      fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, data); next[rel] = h; if (cur) updated++; else added++;
+    }
+    writePrivate(manifestFile, JSON.stringify({ root, commit, files: next })); log(`course: +${added} ~${updated} kept ${kept}`); return { added, updated, kept };
+  }
+
+  /** 开着课的时候在后面做：还在不在名单上、记忆、成绩、课程有没有更新（下次开课时换上，不动正在上的这一节） */
+  async function behind() {
+    await Promise.all([pull(), history()]); changed(); const c = await call('/alms/courses'); if (!c.ok) return;
+    if (!(c.j.courses || []).some((x) => x.id === COURSE)) { fs.rmSync(memberFile, { force: true }); return set('not_member', { email: account.email }); }
+    writePrivate(memberFile, JSON.stringify({ who: learner(), at: Date.now() })); await getCourse(true);
+  }
+  const nextFile = path.join(dir, 'course-next.tar.gz'), memberFile = path.join(dir, 'member.json');
+  function applyNext() { let b; try { b = fs.readFileSync(nextFile); } catch (_) { return; } try { applyCourse(extractCourse(b), (readJson(nextFile + '.json') || {}).commit); } catch (e) { log('course next: ' + (e.message || e)); } fs.rmSync(nextFile, { force: true }); }
+
+  /* ---------- 开课前的准备：一步步来，网页上看得到走到哪 ---------- */
+  function prepare() {
+    if (preparing) return preparing;
+    preparing = (async () => {
+      if (!account) return set('signin', { error: setup.step === 'signin' ? setup.error : '' });
+      try {
+        // 上过课的电脑：先用本机这份开课，不等网络；名单、课程更新、记忆在后面补
+        const m = readJson(memberFile); if (m && m.who === learner() && Date.now() - m.at < 14 * 86400000 && hasCourse()) { python = await findPython(path.join(home, '.parallight', 'ama', 'python')); if (python) { applyNext(); set('ready'); behind().catch((e) => log('behind: ' + (e.message || e))); return; } }
+        set('member'); const c = await call('/alms/courses');
+        if (!c.ok) throw shown('连不上 OpenLabs，检查一下网络再试。');
+        if (!(c.j.courses || []).some((x) => x.id === COURSE)) { fs.rmSync(memberFile, { force: true }); return set('not_member', { email: account.email }); }
+        writePrivate(memberFile, JSON.stringify({ who: learner(), at: Date.now() }));
+        set('course'); try { await getCourse(); } catch (e) { if (e.status === 401) return; if (!hasCourse()) throw e; log('course kept: ' + e.message); }
+        if (!hasCourse()) throw shown('课程还在更新，过几分钟再试。');
+        set('python'); python = await ensurePython({ dir: path.join(home, '.parallight', 'ama', 'python'), log, progress: (text) => set('python', { text }) });
+        await Promise.all([pull(), history()]);
+        set('ready');
+      } catch (e) { log('prepare: ' + (e.message || e)); if (account) set(setup.step, { error: e.shown ? e.message : '准备的时候出了点问题，再试一次。' }); }
+    })().finally(() => { preparing = null; });
+    return preparing;
+  }
+
+  /* ---------- 记忆：本机一份，服务器一份（换电脑还在） ---------- */
+  const memFile = (k) => path.join(dir, `memory-${k}.json`);
+  let pushTimer = null, unsent = null; setInterval(() => { if (unsent && account) { const [k, m] = unsent; unsent = null; save(k, m); } }, 60000).unref(); // 断网时记在本机，连上了再补
+  async function pull() { try { const r = await call('/alms/tutor'); if (!r.ok) return; config = r.j.config || null; if (dev && env.AMA_START) config = { ...config, start: env.AMA_START }; if (r.j.memory) adopt(learner(), r.j.memory, r.j.contact); } catch (e) { log('tutor pull: ' + e.message); } }
+  function save(k, m) {
+    try { writePrivate(memFile(k), JSON.stringify(m)); } catch (e) { log('memory save: ' + e.message); }
+    if (!account || k !== learner()) return; clearTimeout(pushTimer);
+    pushTimer = setTimeout(() => { if (k !== learner()) return; const { contact, ...memory } = m; call('/alms/tutor', { method: 'PUT', timeout: 20000, body: { memory, contact: contact || {} } }).then((r) => { if (!r.ok) { log('tutor push ' + r.status); if (r.status >= 429) unsent = [k, m]; } }, (e) => { log('tutor push: ' + e.message); unsent = [k, m]; }); }, 3000);
+  }
+
+  async function booking(method, body) {
+    const r = await call('/alms/tutor/booking', { method, body }); if (!r.ok) throw shown(r.j.message || '约课这会儿用不了，过一会儿再试。', r.status === 429 ? 429 : 502);
+    const { ok, ...rest } = r.j; void ok; return rest;
+  }
+
+  /* ---------- 交作业 ---------- */
+  const ownPath = () => { const p = (readJson(path.join(root, 'my-path.json')) || {}).path; return p === 'pro' || p === 'basic' ? p : ''; };
+  function homeworkOf(source) {
+    const c = readJson(path.join(root, 'course.json')) || {}, d = (c.days || []).find((x) => x.id === source); if (!d) return null;
+    const id = ((ownPath() || c.default_path) === 'pro' && d.pro && d.pro.homework) || d.homework; return (c.homework || []).find((h) => h.id === id) || null;
+  }
+  function collect(h) {
+    const out = []; let total = 0;
+    for (const rel of [...(h.submit_files || []), h.homework_md]) {
+      if (typeof rel !== 'string' || !/^[\w./*-]+$/.test(rel) || rel.split('/').some((x) => x === '..' || x.startsWith('.'))) continue;
+      let names = [rel];
+      if (rel.includes('*')) { const p = path.posix.dirname(rel); if (p.includes('*')) continue; const re = new RegExp('^' + path.posix.basename(rel).split('*').map((x) => x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '$'); try { names = fs.readdirSync(path.join(root, p)).filter((n) => re.test(n)).sort().map((n) => (p === '.' ? n : p + '/' + n)); } catch (_) { names = []; } }
+      for (const n of names) { if (out.some((f) => f.path === n)) continue; let st; const full = path.join(root, n); try { st = fs.lstatSync(full); } catch (_) { continue; } if (!st.isFile() || st.size > 400000 || total + st.size > 3000000) continue; const buf = fs.readFileSync(full), text = !buf.subarray(0, 8000).includes(0); out.push({ path: n, encoding: text ? 'utf8' : 'base64', content: buf.toString(text ? 'utf8' : 'base64') }); total += st.size; }
+    }
+    return out;
+  }
+  const keep = (s) => ({ id: String(s.id || ''), status: s.status, score: typeof s.score === 'number' ? s.score : null, max: s.maxScore || 10, feedback: typeof s.feedback === 'string' ? s.feedback.slice(0, 6000) : '' });
+  async function history() { try { const r = await call('/alms/submissions?course=' + COURSE); if (r.ok) for (const s of [...(r.j.submissions || [])].reverse()) { subs[s.homework] = keep(s); if (s.status === 'grading' && Date.now() - Date.parse(s.created_at || s.createdAt || 0) < 1800000) poll(s.homework, s.id); } } catch (e) { log('history: ' + e.message); } }
+  async function poll(hw, id) {
+    if (polling.has(id)) return; polling.add(id);
+    for (let i = 0; i < 320; i++) { await new Promise((r) => setTimeout(r, i < 10 ? 2000 : 5000)); if (!account || (subs[hw] && subs[hw].id !== id)) break; try { const r = await call('/alms/submissions/' + encodeURIComponent(id)); if (r.ok && r.j.submission) { subs[hw] = keep(r.j.submission); changed(); if (r.j.submission.status !== 'grading') break; } } catch (e) { if (e.status === 401) break; } }
+    polling.delete(id);
+  }
+  async function submit(source) {
+    const h = homeworkOf(source); if (!h) throw shown('没找到这一节的作业。', 404);
+    const files = collect(h); if (!files.length) throw shown('这一节还没有可以交的东西，先把实验做了。', 400);
+    const t = path.join(h.dir, 'tests'); let tests = { status: 'none', output: '' };
+    if (fs.existsSync(path.join(root, t))) { const r = await py(['-m', 'pytest', '-q', '--maxfail=20', '-p', 'no:cacheprovider', t], 180000); if (!/No module named pytest/.test(r.out) && r.code !== 5) tests = { status: r.ok ? 'passed' : 'failed', output: r.out.slice(-20000) }; }
+    const r = await call('/alms/submissions', { method: 'POST', timeout: 120000, body: { course: COURSE, homework: h.id, title: h.title || '', files, tests, ...(h.project ? { project: h.project } : {}) } });
+    if (!r.ok) throw shown(r.j.message || (r.status === 429 ? '一小时内交得太多了，歇一会儿再交。' : '作业没交上去，过一会儿再试。'), 400);
+    subs[h.id] = keep(r.j.submission); poll(h.id, r.j.submission.id); changed(); return {};
+  }
+
+  const cleanEnv = () => { const e = { ...env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8', PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1' }; for (const k of Object.keys(e)) if (/^(ANTHROPIC|CLAUDE|ELECTRON_)/.test(k)) delete e[k]; return e; }; // 学员的脚本用不到这些，也不该看到
+  /** 会一直等人说话的程序（input()）：输出一段段送出去，再把学员打的字送进去。半小时自动停 */
+  function talk(args, out, end) {
+    const c = cp.spawn(python || (WIN ? 'python' : 'python3'), ['-u', ...args], { cwd: root, windowsHide: true, env: cleanEnv() }); const clock = setTimeout(() => c.kill(), 1800000); let over = false;
+    for (const s of [c.stdout, c.stderr]) { s.setEncoding('utf8'); s.on('data', out); } c.stdin.on('error', () => {});
+    const done = (code) => { if (over) return; over = true; clearTimeout(clock); end(code); }; c.on('error', () => done(-1)); c.on('close', done);
+    return { write: (t) => c.stdin.write(t + '\n'), kill: () => c.kill() };
+  }
+  /** 智能体要用的模型写在课程文件夹的 .env 里（LLM_ 三行），别的行不动 */
+  function llm() { try { return /^\s*LLM_API_KEY\s*=\s*\S/m.test(fs.readFileSync(path.join(root, '.env'), 'utf8')) ? 'set' : ''; } catch (_) { return ''; } }
+  async function setLlm(o) {
+    let v = o; if (!o) { gateway = null; const m = own() ? null : await model(); if (!m || m.own) throw shown('OpenLabs 的模型额度这会儿拿不到，过一会儿再试，或者填自己的。'); v = { baseUrl: m.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1', key: m.token, model: m.model }; }
+    if (!/^https:\/\/[^\s]+$/.test(v.baseUrl) || !v.key || !v.model || /[\r\n]/.test(v.key + v.model)) throw shown('地址、key 和模型名三样都要填，地址以 https:// 开头。', 400);
+    const f = path.join(root, '.env'); let old = ''; try { old = fs.readFileSync(f, 'utf8').replace(/^\ufeff/, ''); } catch (_) {}
+    const keep = old.split(/\r?\n/).filter((l) => !/^\s*LLM_(?:BASE_URL|MODEL|API_KEY)\s*=/.test(l)).join('\n').replace(/\n+$/, '');
+    fs.writeFileSync(f, `${keep ? keep + '\n' : ''}LLM_BASE_URL=${v.baseUrl}\nLLM_MODEL=${v.model}\nLLM_API_KEY=${v.key}\n`, { mode: 0o600 });
+  }
+  function py(args, timeout = 120000) {
+    const childEnv = cleanEnv();
+    return new Promise((ok) => cp.execFile(python || (WIN ? 'python' : 'python3'), args, { cwd: root, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024, env: childEnv }, (e, o, se) => ok({ ok: !e, code: e ? e.code : 0, out: (String(o || '') + (se ? '\n' + se : '') + (e && e.killed ? '\n（跑了太久，已经停掉了）' : '')).trim(), stdout: String(o || '') })));
+  }
+
+  /* ---------- 模型：默认 OpenLabs 发给学员的，也可以换成自己的 ---------- */
+  const own = () => { const m = readJson(ownFile); return m && m.baseUrl && m.token && m.model ? m : null; };
+  function claudeEnv() { const u = env.ANTHROPIC_BASE_URL, t = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY, m = env.ANTHROPIC_MODEL; return u && t && m ? { baseUrl: u, token: t, model: m, own: true } : null; }
+  async function model() {
+    const m = own(); if (m) return { ...m, own: true }; if (gateway && Date.now() - gateway.at < 600000) return gateway;
+    if (!account) return null; let r; try { r = await call('/alms/claude', { method: 'POST', body: {} }); } catch (e) { r = null; }
+    if (r && r.ok) return (gateway = { baseUrl: r.j.baseUrl, token: r.j.token, model: r.j.model, own: false, at: Date.now() });
+    return claudeEnv();
+  }
+  function setModel(m) {
+    if (!m || m.reset) { fs.rmSync(ownFile, { force: true }); return; }
+    let u; try { u = new URL(String(m.baseUrl)); } catch (_) { throw shown('模型地址要写完整，比如 https:// 开头。', 400); }
+    if (u.protocol !== 'https:' && !/^(127\.0\.0\.1|localhost)$/.test(u.hostname)) throw shown('模型地址要用 https:// 开头。', 400);
+    if (!m.token || !m.model) throw shown('地址、key 和模型名三样都要填。', 400);
+    writePrivate(ownFile, JSON.stringify({ baseUrl: u.href.replace(/\/+$/, ''), token: String(m.token).trim(), model: String(m.model).trim() }));
+  }
+
+  function reveal(file) { const [cmd, args] = WIN ? ['explorer.exe', ['/select,' + file]] : process.platform === 'darwin' ? ['open', ['-R', file]] : ['xdg-open', [path.dirname(file)]]; const c = cp.spawn(cmd, args, { stdio: 'ignore', detached: true }); c.on('error', () => {}); c.unref(); }
+
+  return {
+    today: dev && /^\d{4}-\d{2}-\d{2}$/.test(env.AMA_TODAY || '') ? env.AMA_TODAY : '',
+    usage: (u) => { try { fs.appendFileSync(path.join(dir, 'usage.jsonl'), JSON.stringify({ at: new Date().toISOString(), ...u }) + '\n', { mode: 0o600 }); } catch (_) {} }, // 只有 token 数，没有内容
+    site, root: () => root, folder: root, setup: () => setup, onChange: (f) => { changed = f; }, onMemory: (f) => { adopt = f; }, prepare, loginUrl, redeem, signOut, useAccount,
+    outline: () => mergeOutline(readJson(path.join(root, 'ama', 'outline.json')), config), signedIn: () => !!account, email: () => (account ? account.email : ''), learnerKey: learner,
+    path: ownPath, setPath: (p) => fs.writeFileSync(path.join(root, 'my-path.json'), JSON.stringify({ path: p }) + '\n'),
+    booking, model, setModel, ownModel: () => !!own(),
+    async speech(text) { const r = await call('/course/voice/speak', { method: 'POST', body: { text }, raw: true }); if (!r.ok) throw shown('声音这会儿出不来，先看字幕。', 503); return Buffer.from(await r.arrayBuffer()); },
+    async hear(wav) { const f = new FormData(); f.append('audio', new Blob([wav], { type: 'audio/wav' }), 'a.wav'); let r; try { r = await fetch(api + '/course/voice/stt', { method: 'POST', headers: account ? { authorization: 'Bearer ' + account.token } : {}, body: f, signal: AbortSignal.timeout(30000) }); } catch (_) { throw shown('没听清，再说一遍。', 503); } const j = await r.json().catch(() => ({})); if (!r.ok) throw shown('这会儿听不了，先打字吧。', 503); return j.text || ''; },
+    load: (k) => readJson(memFile(k)), save, log,
+    async run(args, timeout) { const r = await py(args, timeout); return { ok: r.ok, out: r.out }; }, talk, llm, setLlm,
+    async check(source) { const r = await py(['-m', 'camp.check', source, '--json'], 60000); try { const j = JSON.parse(r.stdout.trim().split('\n').pop()); if (Array.isArray(j.checks)) return { items: j.checks.map((c) => ({ title: String(c.title), ok: c.ok === true, hint: String(c.hint || '') })) }; } catch (_) {} log('check: ' + r.out.slice(-300)); return { items: [], error: '检查没跑起来，点「再检查一次」试试。' }; },
+    submitted: (source) => { const h = homeworkOf(source); return (h && subs[h.id]) || null; },
+    async act(name, a) { if (name === 'submit') return submit(a.source); if (name === 'open') { reveal(a.file); return { note: '在文件夹里给你选中了。' }; } return {}; },
+  };
+}
+/** 课程仓库里的标准大纲 + 管理台改过的：开课日期、顺序、开没开、必学还是选学 */
+function mergeOutline(base, conf) {
+  const units = (base && Array.isArray(base.units) ? base.units : []).filter((u) => u && typeof u.id === 'string').map((u) => ({ ...u })), c = conf && typeof conf === 'object' ? conf : {}, over = Array.isArray(c.units) ? c.units : [];
+  const by = new Map(units.map((u) => [u.id, u])), out = [];
+  for (const o of over) { const u = o && by.get(o.id); if (!u) continue; by.delete(o.id); if (typeof o.open === 'boolean') u.open = o.open && u.ready !== false && !!u.lesson; if (['core', 'more', 'deep'].includes(o.level)) u.level = o.level; out.push(u); }
+  return { units: [...out, ...units.filter((u) => by.has(u.id))], start: typeof c.start === 'string' ? c.start : '' };
+}
+module.exports = { makeHost, mergeOutline, courseOwned, siteOf, SITES, COURSE, writePrivate, findPython };

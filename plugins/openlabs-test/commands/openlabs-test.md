@@ -1,6 +1,6 @@
 ---
 name: openlabs-test
-description: OpenLabs 总入口 — 学课程 / 做实验 / 把想学的主题画成白板 / 制作机制讲解动画 / 连接白板账户;参数 connect、想学的主题,或留空选菜单
+description: OpenLabs 总入口(上课、找阿码用 ama,不用这个)— 看在线实验 / 做实验 / 把想学的主题画成白板 / 制作机制讲解动画 / 连接白板账户;参数 connect、想学的主题,或留空选菜单
 ---
 
 <!-- AUTO-GENERATED from commands-src/openlabs.md — do not edit. Run `pnpm gen:commands`. -->
@@ -9,6 +9,7 @@ description: OpenLabs 总入口 — 学课程 / 做实验 / 把想学的主题�
 
 - **要做研究 / 复现论文 / 跑并行实验 / 写论文**(学员说「复现某篇论文」「做个研究」「对比几个改进」)→ 按「研究」一节做(与 /research 相同)。不要建卡片板,也不要用 tb_run 跑训练。
 
+- **说要上课、开始上课、找阿码、约老师** → 直接调 `ama_class`(action=open),照它返回的话告诉学员(与 /ama 相同)。
 - **参数以 evaluate / assistant 开头** → 分别按 /lab-evaluate / /lab-assistant 的项目分流处理；支持 enterprise-ai、project-1-2、LLM-server。不要将项目评测/助教请求当作画白板主题。
 
 - **参数为空** → 用选项卡(AskUserQuestion):学课程(看可用的 lab 和进度) / 做实验(开始 / 继续一个 lab) / 画成白板(把一个主题逐幕上板) / 连接白板账户。「学课程」「做实验」→「学课程」一节;「画成白板」→ 先问学员想学习什么、或想探索什么 AI 内容,再按「白板」一节做;「连接白板账户」→「白板」一节里「参数是 connect」的做法。
@@ -21,6 +22,12 @@ description: OpenLabs 总入口 — 学课程 / 做实验 / 把想学的主题�
 - **其它(想学的主题 / 参考资料)** →「白板」一节,参数就是主题。
 
 ## 学课程(与 /lab 相同)
+
+先分流:
+
+- 学员说「开始上课」「呼叫阿码」「阿码」之类(和 /ama 相同)→ 直接调 `ama_class`(action=open),按返回的话告诉学员,结束。不要先问,不要自己讲课。
+- 只打了命令,没说别的 → 调 `ama_class`(action=status)。**以前上过阿码的课** → 直接 `ama_class`(action=open),最后加一句「想看在线实验列表,告诉我『看实验』」。**还没上过** → 用选项卡(AskUserQuestion):上课:阿码带着你做出自己的智能体(推荐) / 在线实验:看可用的 lab 和进度。
+- 学员选了在线实验、说「看实验」或提到某个 lab → 按下面做:
 
 0. 在显示 lab 列表**之前**，先调 `get_inbox`（**`mark_seen` 传 false**，只 peek 不标记已读）。若有来自Mentor的未读批改/回复，在最前面提示一行「📬 Mentor回复了你的 X 条内容，/lab-read 查看」，然后再正常显示 lab 列表。没有就跳过这一步。
 1. 调 `list_labs` 工具显示学员可用的 lab。

@@ -1,6 +1,6 @@
 ---
 name: lab-resume
-description: 恢复上次中断的 lab(常用于开了新 VSCode 窗口、Mentor人格没了)
+description: 恢复上次中断的 lab(常用于开了新 VSCode 窗口、Mentor人格没了)(只用于在线实验;「继续上课」「阿码」用 ama)
 ---
 
 <!-- AUTO-GENERATED from commands-src/lab-resume.md — do not edit. Run `pnpm gen:commands`. -->
