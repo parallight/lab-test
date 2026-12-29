@@ -32,7 +32,7 @@ const blank = () => ({ v: 1, contact: {}, profile: null, notes: [], units: {}, c
 function cleanMemory(raw) {
   const m = blank(); if (!raw || typeof raw !== 'object') return m;
   if (raw.profile && typeof raw.profile === 'object') { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(raw.profile[k]); if (p.name) m.profile = p; }
-  m.notes = (Array.isArray(raw.notes) ? raw.notes : []).filter((n) => n && str(n.text)).slice(-30).map((n) => ({ id: str(n.id, 20) || crypto.randomBytes(5).toString('hex'), text: str(n.text, 120), why: str(n.why, 160), at: str(n.at, 30) }));
+  m.notes = (Array.isArray(raw.notes) ? raw.notes : []).filter((n) => n && str(n.text)).slice(-30).map((n) => ({ id: str(n.id, 20) || crypto.randomBytes(5).toString('hex'), text: str(n.text, 120), why: str(n.why, 160), unit: str(n.unit, 40), at: str(n.at, 30) }));
   for (const [id, u] of Object.entries(raw.units && typeof raw.units === 'object' ? raw.units : {})) if (LESSON_RE.test(id) && u && typeof u === 'object') {
     const points = {}; for (const [k, p] of Object.entries(u.points || {})) if (LESSON_RE.test(k) && p && ['done', 'said', 'review'].includes(p.s)) points[k] = { s: p.s, why: str(p.why, 160), at: str(p.at, 30) };
     m.units[id] = { at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
@@ -51,7 +51,7 @@ function runDigest(want, file) {
   const own = (r) => (want.changed === 'prompt' ? r.prompt !== first.prompt : want.changed === 'temps' ? r.prompt !== first.prompt || temps(r) !== first.temps : true);
   const mine = [...list].reverse().find(own) || last, top = Object.keys(mine.top || {});
   const ctx1 = mine.context && mine.context['1'] ? Object.keys(mine.context['1'])[0] : '';
-  const vars = { prompt: str(mine.prompt, 40), top: str(top[0], 20), kinds: (mine.runs || []).map((r) => `温度 ${Number(r.temperature)} 写出 ${Number(r.different)} 种`).join(',').slice(0, 160), city: str(ctx1, 20) };
+  const vars = { prompt: str(mine.prompt, 40), top: str(top[0], 20), table: Object.entries(mine.top || {}).slice(0, 3).map(([w, n]) => `${w} ${Math.round(Number(n) * 1000) / 10}%`).join('、').slice(0, 80), kinds: (mine.runs || []).map((r) => `温度 ${Number(r.temperature)} 写出 ${Number(r.different)} 种`).join(',').slice(0, 160), city: str(ctx1, 20) };
   const changed = list.some(own);
   return { count: list.length, changed, done: list.length >= (want.times || 1) && changed, vars };
 }
@@ -73,6 +73,8 @@ function makeClassroom(d, o = {}) {
   /** 课程自带的东西（检查、评分、大纲）只能看；学员的文件才能改 */
   const readOnly = (rel) => !(lesson()?.edit || []).includes(rel) && readOnlyAlways(rel);
   const readOnlyAlways = (rel) => !/\.(?:py|md|txt)$/.test(rel) || /^(?:camp|grader|ama|mentor)\/|(?:^|\/)tests\/|^(?:AGENTS|CLAUDE|README)\.md$|homework\.md$/.test(rel);
+  /** 这一步是「改这个文件，再运行一条写好的命令」 */
+  const cmdOn = (rel) => { const l = lesson(), x = l && l.beats[Math.min(prog().at, l.beats.length - 1)]; return x && x.cmd && x.file === rel ? x : null; };
   const runnable = (rel) => !!lesson() && lesson().beats.some((x) => x.run && x.file === rel);
   function files() {
     const l = lesson(), out = [], seen = new Set(), add = (file, title) => { if (!seen.has(file) && inRoot(file)) { seen.add(file); out.push({ file, title: title || file.split('/').pop(), ro: readOnly(file) }); } };
@@ -84,8 +86,11 @@ function makeClassroom(d, o = {}) {
   /** 课程脚本里写好的一步 → 要运行的命令。网页只能说「第几步」，不能自己给命令 */
   function commandOf(beat, input) {
     const cmd = Array.isArray(beat.cmd) && beat.cmd.every((x) => typeof x === 'string') ? [...beat.cmd] : beat.run || beat.chat ? inRoot(beat.file) && [beat.file] : null; if (!cmd) throw bad(400, '这一步没有可以运行的东西');
-    const text = beat.input !== undefined ? str(input, 500) : ''; if (beat.input !== undefined) { if (!text) throw bad(400, '先写一句再运行'); cmd.push(text); } return cmd;
+    const text = beat.input !== undefined ? str(input, 500) : ''; if (beat.input !== undefined) { if (text) cmd.push(text); else if (beat.input) throw bad(400, '先写一句再运行'); } // input 是空的：可以不写
+    return cmd;
   }
+  /** 课程脚本里点名的那几个 .env 名字：只说填没填，值不出这一侧 */
+  const envOf = (beat) => (beat && Array.isArray(beat.env) ? beat.env.map((x) => x && x.name).filter((n) => typeof n === 'string' && /^[A-Z][A-Z0-9_]{2,40}$/.test(n) && !/^(?:LLM|OPENLABS|ALMS|PYTHON|LD|DYLD)_|^PATH$/.test(n)) : []);
   const timeoutOf = (beat) => Math.min(900, Math.max(10, Number(beat.timeout) || 120)) * 1000;
   let live = null; const tails = {}; // tails：这一节最近几次运行的输出，只在内存里
   const tail = (i, out) => { const k = unitId; tails[k] = { ...(tails[k] || {}), [i]: String(out).slice(-1500) }; };
@@ -94,14 +99,14 @@ function makeClassroom(d, o = {}) {
   function writeFile(rel, text, hash, force) {
     const f = inRoot(rel); if (!f) throw bad(404, '没找到这个文件'); if (readOnly(rel)) throw bad(403, '这个文件是课程自带的，只能看。');
     if (typeof text !== 'string' || Buffer.byteLength(text) > 200000) throw bad(413, '内容太长了');
-    const raw = fs.readFileSync(f, 'utf8'); if (hash && hashOf(tidy(raw)) !== hash && !force) return { conflict: true };
-    const next = tidy(text); fs.writeFileSync(f, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next); return { hash: hashOf(next) };
+    const raw = fs.readFileSync(f, 'utf8'); const next = tidy(text); if (hash && hashOf(tidy(raw)) !== hash && next !== tidy(raw) && !force) return { conflict: true };
+    fs.writeFileSync(f, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next); return { hash: hashOf(next) };
   }
   /** 「## 标题」下面的一格：读出学员写的、写回去，别的内容不动 */
   const HOLE = '（写在这里）', esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const sectionRe = (t) => new RegExp('(^##[ \\t]+' + esc(t) + '[ \\t]*\\n)([\\s\\S]*?)(?=^##[ \\t]|(?![\\s\\S]))', 'm');
-  function readForm(form, text) { return form.map((f) => { const m = sectionRe(f.title).exec(text); if (!m) return ''; let v = m[2]; if (f.help) v = v.replace(f.help, ''); v = v.replace(HOLE, '').trim(); if (!f.options) return v; const on = f.options.filter((o) => v.split('\n').some((l) => l.replace(/^[-*\s]+/, '').trim() === o)); return on.length === 1 ? on[0] : ''; }); }
-  function writeForm(form, text, values) { form.forEach((f, i) => { if (typeof values[i] !== 'string') return; const v = tidy(values[i]).replace(/^##/gm, '＃＃').trim().slice(0, 4000), re = sectionRe(f.title); if (!re.test(text)) text = text.replace(/\n*$/, '\n\n## ' + f.title + '\n'); text = text.replace(re, (_, head) => head + '\n' + (f.help ? f.help + '\n\n' : '') + (f.options ? (f.options.includes(v) ? '- ' + v : f.options.map((o) => '- ' + o).join('\n')) : v || HOLE) + '\n\n'); }); return text.replace(/\n+$/, '\n'); }
+  function readForm(form, text) { return form.map((f) => { const m = sectionRe(f.title).exec(text); if (!m) return ''; let v = m[2]; if (f.help) v = v.replace(f.help, ''); v = v.replace(HOLE, '').trim(); if (f.list) return v.split('\n').map((l) => l.replace(/^\s*[-*]\s*(?:\[[ xX]?\])?\s*/, '').trim()).filter(Boolean).join('\n'); if (!f.options) return v; const on = f.options.filter((o) => v.split('\n').some((l) => l.replace(/^[-*\s]+/, '').trim() === o)); return on.length === 1 ? on[0] : ''; }); }
+  function writeForm(form, text, values) { form.forEach((f, i) => { if (typeof values[i] !== 'string') return; const box = /- \[[ xX]?\]/.test((sectionRe(f.title).exec(text) || [])[2] || ''); let v = tidy(values[i]).replace(/^##/gm, '＃＃').trim().slice(0, 4000); if (f.list) v = v.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => (box ? '- [ ] ' : '- ') + l).join('\n'); const re = sectionRe(f.title); if (!re.test(text)) text = text.replace(/\n*$/, '\n\n## ' + f.title + '\n'); text = text.replace(re, (_, head) => head + '\n' + (f.help ? f.help + '\n\n' : '') + (f.options ? (f.options.includes(v) ? '- ' + v : f.options.map((o) => '- ' + o).join('\n')) : v || HOLE) + '\n\n'); }); return text.replace(/\n+$/, '\n'); }
   const save = () => { mem.updatedAt = now(); const k = who, m = mem; clearTimeout(saveTimer); saveTimer = setTimeout(() => { if (k === who) d.save(k, m); }, 300); };
   const event = (kind, i, text, ok) => { mem.events.push({ kind, unit: unitId, i, text: str(text, 300), ok, at: now() }); mem.events = mem.events.slice(-EVENT_KEEP); save(); };
   const chatted = (me, text) => { mem.chat.push({ me, text: str(text, 1000), at: now() }); mem.chat = mem.chat.slice(-CHAT_KEEP); save(); };
@@ -123,10 +128,12 @@ function makeClassroom(d, o = {}) {
     for (let i = p.at + 1; i < l.beats.length - 1; i++) { const b = l.beats[i], m = met(b); if (m) to = i + 1; else if (m === false || ['submit', 'wrap', 'model'].includes(b.type) || (b.type === 'answer' && !(p.points[b.point] || {}).s)) break; }
     return to;
   }
+  /** 常写代码的人：第一步就能直接去动手 */
+  const quick = (l) => (prog().at < 3 && /经常/.test((mem.profile || {}).coding || '') ? Math.max(0, l.beats.findIndex((b) => b.type === 'task' && b.step === 0)) : 0);
   /** 学到哪一节：点过的那节，不然就是开放的里面第一个没学完的 */
   function pickUnit(id) {
     outline = d.outline(); const open = outline.units.filter((u) => u.open && u.lesson);
-    const want = open.find((u) => u.id === id) || open.find((u) => u.id === unitId) || open.find((u) => !(mem.units[u.id] || {}).done) || open[0];
+    const want = open.find((u) => u.id === id) || open.find((u) => u.id === unitId && !(mem.units[u.id] || {}).done) || open.find((u) => !(mem.units[u.id] || {}).done) || open.find((u) => u.id === unitId) || open[0];
     if (want && want.id !== unitId) { unitId = want.id; checks = null; checkError = ''; stamps = ''; if (lesson()) prog(); runCheck().catch(() => {}); }
   }
   function plan() {
@@ -139,17 +146,23 @@ function makeClassroom(d, o = {}) {
     const sub = l ? d.submitted(l.source) : null, ran = l ? runs(l) : {};
     return {
       v: o.version, setup: d.setup(), folder: d.folder, email: d.email(), signedIn: d.signedIn(), contact: mem.contact, profile: mem.profile, notes: mem.notes, voice: mem.voice, plan: plan(), path: d.path(), touched,
-      at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) : 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', checks, checkError, submit: sub,
+      at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) || quick(l) : 0, quick: !!l && !ahead(l, ran) && quick(l) > 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', env: l && d.envSet ? d.envSet(envOf(l.beats[p.at])) : {}, checks, checkError, submit: sub,
       model: { ready: modelOk && d.signedIn(), own: d.ownModel() },
       unit: l ? { id: unitId, title: l.title, steps: l.steps, points: (l.points || []).map(({ id, name }) => ({ id, name })), beats: l.beats.map(({ good, ...b }) => b) } : null, // 评判标准不给网页
     };
+  }
+  /** 从聊天里记下以后用得上的了解。每走完一步就记，中途离开也不丢；没说够 min 句新的就不问模型 */
+  let noted = '';
+  async function remember(min) {
+    const me = mem, unit = unitId, fresh = me.chat.filter((c) => !c.me && c.at > noted).length; if (fresh < min || !d.signedIn()) return; noted = now();
+    try { const got = await brain.remember(brief()); if (me !== mem) return; for (const n of got) if (!mem.notes.some((x) => x.text === n.text)) mem.notes.push({ id: crypto.randomBytes(5).toString('hex'), unit, ...n, at: now() }); const mine = mem.notes.filter((n) => n.unit === unit).slice(0, -3); mem.notes = mem.notes.filter((n) => !mine.includes(n)).slice(-30); /* 一节最多留 3 条 */ save(); } catch (e) { failed(e); }
   }
   const push = () => { if (!clients.size) return; const s = `data: ${JSON.stringify(state())}\n\n`; touched = ''; for (const c of clients) c.write(s); };
 
   /** 模型要知道的情况：课、学员、走到哪、实验结果 */
   function brief(screen, view) {
     const l = lesson(), p = prog(), r = runs(l), b = l.beats[p.at] || {};
-    const lines = Object.entries(r).map(([k, x]) => `${k}:跑了 ${x.count} 次${x.vars.prompt ? `，用的句子「${x.vars.prompt}」` : ''}${x.vars.top ? `，排第一的词「${x.vars.top}」` : ''}${x.vars.kinds ? '，' + x.vars.kinds : ''}${x.vars.city ? `，只看 1 个词时说小林在${x.vars.city}` : ''}`);
+    const lines = Object.entries(r).map(([k, x]) => `${k}:跑了 ${x.count} 次${x.vars.prompt ? `，用的句子「${x.vars.prompt}」` : ''}${x.vars.top ? `，他看到的表：${x.vars.table}` : ''}${x.vars.kinds ? '，' + x.vars.kinds : ''}${x.vars.city ? `，只看 1 个词时说小林在${x.vars.city}` : ''}`);
     for (const c of checks || []) lines.push(`检查「${c.title}」：${c.ok ? '过了' : '没过，' + c.hint}`);
     for (const e of mem.events.filter((e) => e.unit === unitId).slice(-8)) lines.push(`${{ guess: '猜', answer: '回答', play: '在大屏上试了' }[e.kind] || e.kind}:${e.text}${e.ok === undefined ? '' : e.ok ? '（说对了）' : '（还没说清）'}`);
     for (const [i, t] of Object.entries(tails[unitId] || {}).slice(-3)) lines.push(`运行「${(l.beats[i] || {}).title || ''}」最后的输出：\n${t.slice(-900)}`);
@@ -179,8 +192,9 @@ function makeClassroom(d, o = {}) {
     } catch (_) { return null; }
   }
 
+  const praised = new Set();
   const posts = {
-    async at(b) { const l = lesson(), p = prog(), i = Number(b.i); if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } p.at = i; p.stuck = ''; stopLive(); save(); } return {}; },
+    async at(b) { const l = lesson(), p = prog(), i = Number(b.i); if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.stuck = ''; stopLive(); save(); if (next) remember(3); } return {}; },
     async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); mem.profile = p; save(); push(); return {}; },
     async setting(b) { if (typeof b.voice === 'boolean') { mem.voice = b.voice; save(); } return {}; },
     async event(b) { if (['guess', 'play'].includes(b.kind)) event(b.kind, Number(b.i) || 0, b.text); return {}; },
@@ -199,7 +213,7 @@ function makeClassroom(d, o = {}) {
     async booked(b) { return d.booking('PATCH', { id: str(b.id, 60), status: b.cancelled ? 'cancelled' : 'booked' }); },
     async model(b) { d.setModel(b.reset ? { reset: true } : { baseUrl: str(b.baseUrl, 300), token: str(b.token, 400), model: str(b.model, 100) }); modelOk = true; push(); return {}; },
     async files() { return { files: files() }; },
-    async file(b) { const f = inRoot(b.file); if (!f) throw bad(404, '没找到这个文件。刷新这一页再试一次。'); const text = tidy(fs.readFileSync(f, 'utf8')); return { file: b.file, text, lines: text.replace(/\n$/, '').split('\n'), hash: hashOf(text), ro: readOnly(b.file), run: runnable(b.file) }; },
+    async file(b) { const f = inRoot(b.file); if (!f) throw bad(404, '没找到这个文件。刷新这一页再试一次。'); const text = tidy(fs.readFileSync(f, 'utf8')); return { file: b.file, text, lines: text.replace(/\n$/, '').split('\n'), hash: hashOf(text), ro: readOnly(b.file), run: runnable(b.file) || !!cmdOn(b.file) }; },
     async save(b) { return writeFile(b.file, b.text, str(b.hash, 40), b.force === true); },
     async form(b) {
       const beat = lesson().beats[Number(b.i)], f = beat && beat.form && inRoot(beat.file); if (!f) throw bad(404, '没找到这个文件。刷新这一页再试一次。');
@@ -208,7 +222,6 @@ function makeClassroom(d, o = {}) {
       await runCheck(); return {};
     },
     async twice(b) { const q = str(b.q); if (!q) throw bad(400, '先写一个问题'); let r; try { r = await brain.twice(q); } catch (e) { throw bad(502, failed(e)); } prog().twice = { q, ...r }; point('real-model', 'said', '问了两遍：' + q.slice(0, 60)); save(); push(); return prog().twice; },
-    async open(b) { const l = lesson(), beat = l.beats[Number(b.i)]; if (!beat || !d.signedIn()) return { lines: [] }; try { const s = brief(); s.at = Number(b.i); const say = beat.say.map((x) => fill(x)); if (!['page', 'code', 'task'].includes(beat.type)) return { lines: say }; /* 提问、写记录、交作业：照写好的说 */ return { lines: await brain.open(s, say) }; } catch (e) { failed(e); return { lines: [] }; } },
     async answer(b) {
       const i = Number(b.i), beat = lesson().beats[i], text = str(b.text, 1500); if (!beat || beat.type !== 'answer' || !text) throw bad(400, '再说一遍好吗？');
       chatted(true, beat.ask); chatted(false, text);
@@ -218,11 +231,16 @@ function makeClassroom(d, o = {}) {
     },
     async review(b) {
       const beat = lesson().beats[Number(b.i)], f = beat && beat.type === 'write' && inRoot(beat.file); if (!f) throw bad(404, '没找到这个文件');
-      await runCheck(); let lines; try { lines = await brain.review(brief(), beat.title, fs.readFileSync(f, 'utf8')); } catch (e) { lines = [failed(e)]; }
-      chatted(true, lines.join('')); return { lines };
+      await runCheck(); const text = tidy(fs.readFileSync(f, 'utf8')), values = beat.form ? readForm(beat.form, text) : [text.includes(HOLE) ? '' : text], c = beat.check && (checks || []).find((x) => x.title === beat.check);
+      // 够不够只看两样：每一格写了没有、检查过没过。都好了就放行，不再挑毛病
+      const empty = values.flatMap((v, i) => (v ? [] : [beat.form ? beat.form[i].title.replace(/^\d+[.、]\s*/, '') : beat.title])); let lines;
+      if (empty.length) lines = [empty.length === values.length && values.length > 1 ? '还没开始写呢，先从第一格写一句就行。' : `还差${empty.length > 1 ? ' ' + empty.length + ' 格' : '一格'}：「${empty[0]}」。写一句就行。`];
+      else if (c && !c.ok) lines = ['每一格都写了。还有一处要补：' + c.hint];
+      else { const k = unitId + b.i, first = !praised.has(k); praised.add(k); lines = []; if (first) try { lines = await brain.praise(brief(), beat.title, values.join('\n\n')); } catch (e) { failed(e); } lines.push('写得可以了，点「继续」往下走。'); }
+      lines = lines.map((x) => fill(x)); chatted(true, lines.join('')); return { lines };
     },
     async path(b) { if (b.path === 'pro' || b.path === 'basic') { d.setPath(b.path); const l = lesson(); if (l) prog().at = Math.min(prog().at, l.beats.length - 1); await runCheck(); } return {}; },
-    async finish() { const p = prog(); p.done = true; p.doneAt = p.doneAt || now(); save(); try { for (const n of await brain.remember(brief())) if (!mem.notes.some((x) => x.text === n.text)) mem.notes.push({ id: crypto.randomBytes(5).toString('hex'), ...n, at: now() }); mem.notes = mem.notes.slice(-30); save(); } catch (e) { failed(e); } push(); return {}; },
+    async finish() { const p = prog(); p.done = true; p.doneAt = p.doneAt || now(); save(); await remember(1); push(); return {}; },
     async act(b) {
       const l = lesson();
       if (b.do === 'check') { await runCheck(); return {}; }
@@ -231,8 +249,9 @@ if (b.do === 'run') {
         const i = Number(b.i), beat = l.beats[i], own = beat && (beat.run || beat.cmd) && (!b.file || b.file === beat.file); if (!own && (!runnable(b.file) || !inRoot(b.file))) throw bad(400, '这个文件不能直接运行');
         const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); return { ok: r.ok, out: String(r.out || '').slice(-8000) };
       }
-      if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !beat.chat) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
+      if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !(beat.chat || (beat.serve && beat.cmd))) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
       if (b.do === 'type') { if (!live) throw bad(409, '它已经停了，点「重新开始」。'); live.write(str(b.text, 1000)); return {}; }
+      if (b.do === 'env') { const names = envOf(l.beats[Number(b.i)]), v = {}; for (const n of names) if (b.values && str(b.values[n], 1000)) v[n] = str(b.values[n], 1000); if (!Object.keys(v).length) throw bad(400, '先填一项再存。'); d.setEnv(v); push(); return {}; }
       if (b.do === 'stop') { stopLive(); return {}; }
       if (b.do === 'llm') { await d.setLlm(b.own ? { baseUrl: str(b.baseUrl, 300), key: str(b.key, 400), model: str(b.model, 100) } : null); const r = await d.run(['-m', 'camp.llm'], 60000), ok = /连上了/.test(r.out); await runCheck(); push(); if (ok) return { ok }; throw bad(502, '没连上：' + (r.out.trim().split('\n').pop() || '').replace(/(sk-|plk_)[\w-]+/g, '$1***').slice(0, 160)); }
       if (b.do === 'open') { const f = inRoot(b.file); if (!f) throw bad(404, '没找到这个文件。刷新这一页再试一次。'); return (await d.act(b.do, { file: f, find: str(b.find) })) || {}; }

@@ -102,6 +102,9 @@ const RULES = `你是阿码，一个带人做智能体的老师，也是朋友�
 - 你说的话只能念，贴不了代码。他要代码时，第一次就说清楚：代码在大屏的文件里改，或者让他的代码助手写；你可以把课程里的某一行投到大屏上。
 - 他跑题时，用一句话回应，再带回现在这一步。
 - 你帮不上、或者他想找真人时，告诉他可以说「我要约老师」，你帮他约高老师。约老师只有一个办法：用 book_teacher 打开预约页面，他自己挑时间。不能说帮他转告、老师会回他。
+- 举例子先用「他做到哪了」里他自己跑出来的句子、词和数字，照原样说；对不上记录的数字和词不要说。
+- 他改的内容会自动保存，运行的总是最新的一份。结果没变，先对照运行输出找原因，不要说没保存、跑的是旧文件。
+- 打比方要保证对。没有把握就不打比方，直接用这一节里的例子。
 - 不要编造他做过的事。没有写在「他做到哪了」里的，就是你不知道。
 - 健康、家庭、收入、证件号这类事，不追问，也不记。
 - 每次开头放一个表情标记，只能从这些里选:[平静][开心][好奇][思考][惊讶][得意][坏笑]。
@@ -127,7 +130,7 @@ ${s.plan || '还没排'}
 他问来不来得及、先学哪几节、要多久时，只照学习计划里写的说，数字和顺序不要自己算。
 
 现在这一步：${s.view === 'plan' ? '他正在看学习计划，这一节还没开始。' : ''}${(l.steps || [])[b.step] || ''},${b.title || b.ask || ''}
-大屏上现在有：${s.view === 'plan' ? '学习计划，和「开始上课」按钮。' : onScreen(b)}
+${b.type && l.beats[s.at + 1] && s.view !== 'plan' ? `这一步之后是：${(l.steps || [])[l.beats[s.at + 1].step] || ''},${l.beats[s.at + 1].title || l.beats[s.at + 1].ask || ''}。要说接下来做什么，只能说这个。\n` : ''}大屏上现在有：${s.view === 'plan' ? '学习计划，和「开始上课」按钮。' : onScreen(b)}
 让他动手时，只能说大屏上现在有的东西。这里没有「右上角的三角键」，也不用打开别的软件。后面几步的事，走到了再做。
 <资料 名="他做到哪了">
 ${s.progress}
@@ -156,10 +159,11 @@ const goTool = (steps) => ({ name: 'go_to_step', description: '把大屏切到�
 /** 每种步骤，屏幕上现在有什么。阿码只能让他做这里有的 */
 const SCREEN = {
   guess: '一个问题和几个选项按钮，点一个，或者直接打字说。', page: '一个能点的讲解页，右下角有按钮继续。', code: '一段只能看的代码，按钮「指给我看」「下一处」。这一步不能改也不能运行，下一步才改；他现在就想改，点「现在就改改看」。',
+  serve: '一个「启动」按钮和一个「停下」按钮，启动以后下面会出现一个网址，点开就能看。', env: '几个填密钥的格子和「存下」按钮，下面是说明。密钥只写进他电脑上的 .env，你看不到，也不要问他要。',
   task: '左边是能直接改的代码，右上有「运行」按钮，结果出现在右边。改完点「运行」就行。', twice: '一个输入框和「问两遍」按钮，会开两个全新的对话各问一次。和你聊天不能代替这一步，因为你记得前面的话。', cmd: '一个「运行」按钮，结果出现在下面。', chat: '他自己的智能体在大屏上跑着，下面有输入框可以对它说话。', hand: '一段写好的话或一个链接，复制给他的代码助手，或者点开链接。',
   answer: '一个输入框，写完点按钮让你看。', write: '几个输入框，自动保存，写完点「让阿码看看」。', path: '两个选项：入门、工程。', submit: '「检查」和「交作业」两个按钮。', wrap: '这一节学会了什么的清单。', model: '两个选项：用 OpenLabs 发的模型，或者填自己的。',
 };
-const onScreen = (b) => SCREEN[b.type === 'task' ? (b.twice ? 'twice' : b.chat ? 'chat' : b.cmd ? 'cmd' : b.prompt || b.link ? 'hand' : 'task') : b.type] || '';
+const onScreen = (b) => SCREEN[b.type === 'task' ? (b.twice ? 'twice' : b.chat ? 'chat' : b.serve ? 'serve' : b.env ? 'env' : b.cmd && !b.file ? 'cmd' : b.prompt || b.link || !b.file ? 'hand' : 'task') : b.type] || '';
 function parseDraw(x) {
   if (!x || typeof x.title !== 'string' || !['steps', 'compare', 'scale'].includes(x.kind) || !Array.isArray(x.items)) return null;
   const items = x.items.filter((i) => i && typeof i.name === 'string' && typeof i.text === 'string' && i.name.trim() && i.text.trim()).slice(0, 5).map((i) => ({ name: i.name.trim().slice(0, 24), text: i.text.trim().slice(0, 240) }));
@@ -185,39 +189,38 @@ function makeBrain(usage, getConf) {
       if (r.text.trim() && !v.all.length && !r.tools.length && !v.promised()) { r = await callModel(conf, { system, messages: turns(s.chat, text + '\n(课堂安排：直接对他说，称呼他「你」，只写说出口的话。)'), tools, onText: v.text, signal }); v.end(); } // 整段都是心里话：再要一次
       return { said: v.all, book: r.tools.some((t) => t.name === 'book_teacher') || v.promised(), go: String(((r.tools.find((t) => t.name === 'go_to_step') || {}).input || {}).step || ''), draw: parseDraw((r.tools.find((t) => t.name === 'draw') || {}).input), code: (r.tools.find((t) => t.name === 'show_code') || {}).input || null };
     },
-    /** 这一步的开场白：课程写好的话原样说，只多插一句贴着他的工作或目标的比方。写好的动作和事实不交给模型改 */
-    async open(s, lines) {
-      const conf = await getConf(), l = s.lesson, b = l.beats[s.at] || {}; if (!who(s.profile).trim()) return lines;
-      const system = `${RULES}\n\n这一节：${l.title}。\n这一节的事实:\n${l.facts.map((f) => '- ' + f).join('\n')}\n\n<资料 名="这位学员">\n${who(s.profile)}\n</资料>\n怎么对他讲：${styleRule(s.profile)}`;
-      const r = await callModel(conf, { system, maxTokens: 120, timeout: 5000, messages: [{ role: 'user', content: `(这是课堂安排，不是他说的话)这一步叫「${b.title || b.ask || ''}」，你马上要对他说：\n${lines.join('\n')}\n\n只写一句话，40 个字以内，用他的工作或目标打个比方，帮他明白这件事为什么和他有关。不要说他做过什么，不要让他做任何动作，不要说出问题的答案，不要重复上面的话。想不出合适的就只写「无」。` }] });
-      const x = clean(String(r.text || '').split('\n').map((t) => t.trim()).filter(Boolean)[0] || '');
-      if (x.length < 6 || x.length > 70 || /点击|点一|点右|按「|按一|按下|运行|打开|跑了|跑一|跑过|刚才|刚刚|已经|试了|试过|试试|\.py|▶|按钮/.test(x)) return lines;
-      return lines.length > 1 ? [...lines.slice(0, -1), x, lines[lines.length - 1]] : [...lines, x];
-    },
     /** 同一个问题，两个全新的对话 */
     async twice(q) { const conf = await getConf(); const one = () => callModel(conf, { system: '用中文回答，不超过 80 个字。不用 Markdown。', maxTokens: 400, timeout: 30000, messages: [{ role: 'user', content: q }] }).then((r) => r.text.replace(/[*#`]/g, '').trim().slice(0, 500)); const [a, b] = await Promise.all([one(), one()]); if (!a || !b) throw new Error('empty'); return { a, b }; },
     async judge(s, beat, text) {
       const conf = await getConf();
-      const r = await callModel(conf, { system: systemFor(s), maxTokens: 500, timeout: 20000, tools: [JUDGE], tool: 'judge', messages: [{ role: 'user', content: `(课堂安排)你问了他：「${beat.ask}」\n意思到了的标准：${beat.good}\n<他的回答>\n${text}\n</他的回答>\n用 judge 给出判断。` }] });
-      const j = (r.tools.find((t) => t.name === 'judge') || {}).input || {};
-      if (typeof j.ok !== 'boolean' || typeof j.reply !== 'string') throw new Error('no_judge');
+      const ask = () => callModel(conf, { system: systemFor(s), maxTokens: 500, timeout: 20000, tools: [JUDGE], tool: 'judge', messages: [{ role: 'user', content: `(课堂安排)你问了他：「${beat.ask}」\n意思到了的标准：${beat.good}\n<他的回答>\n${text}\n</他的回答>\n用 judge 给出判断。` }] });
+      // 模型偶尔不按格式答（150 次里约 4 次），再问一次
+      let j = {}, good = false;
+      for (let k = 0; k < 2 && !good; k++) {
+        const r = await ask(); j = (r.tools.find((t) => t.name === 'judge') || {}).input || {};
+        if (j.ok === 'true' || j.ok === 'false') j.ok = j.ok === 'true';
+        good = typeof j.ok === 'boolean' && typeof j.reply === 'string' && !!j.reply.trim();
+      }
+      if (!good) throw new Error('no_judge');
       const v = speak(() => {}, 4); v.text(j.reply); v.end();
       return { ok: j.ok, lines: v.all };
     },
-    /** 看他写的记录：只问一处最值得补的 */
-    async review(s, name, text) {
-      const conf = await getConf(); const v = speak(() => {}, 4);
-      await callModel(conf, { system: systemFor(s), maxTokens: 500, timeout: 20000, messages: [{ role: 'user', content: `(课堂安排)他写了「${name}」，内容如下。说一处写得好的，再问一个最值得补清楚的地方。还写着「(写在这里)」的就是没写，先提醒他。引用的数字和实验记录对不上时，指出来。不要替他写句子。\n<他写的>\n${text.slice(0, 6000)}\n</他写的>` }], onText: v.text });
-      v.end(); return v.all;
+    /** 看他写的记录：够不够由检查说了算，这里只说一处写得好的，不挑毛病 */
+    async praise(s, name, answers) {
+      const conf = await getConf(); const v = speak(() => {}, 1);
+      await callModel(conf, { system: systemFor(s), maxTokens: 200, timeout: 12000, messages: [{ role: 'user', content: `(课堂安排)他写完了「${name}」，检查已经通过。只说一句话：指出他写得具体的一处，引用他的原词。不提问，不提建议，不说哪里不对。\n<他写的>\n${answers.slice(0, 5000)}\n</他写的>` }], onText: v.text });
+      v.end(); return v.all.filter((x) => !/[？?]|但|不过|可是|建议|可以再|没写|还没|模板|不对|反了/.test(x));
     },
     /** 下课后：从今天的对话里留下最多两条讲课时用得上的了解 */
     async remember(s) {
       const conf = await getConf();
       const tool = { name: 'remember', description: '记下以后讲课用得上的了解', input_schema: { type: 'object', required: ['notes'], properties: { notes: { type: 'array', maxItems: 2, items: { type: 'object', required: ['text', 'why'], properties: { text: { type: 'string', description: '一句话，比如「听到比方更容易懂」' }, why: { type: 'string', description: '依据：他说了什么或做了什么，照实写' } } } } } } };
-      const r = await callModel(conf, { system: '你在整理一节课的记录。只写学习习惯、容易混淆的地方、和目标有关的事。健康、家庭、收入、证件、住址、别人的事一律不记。没有依据就返回空数组。', maxTokens: 500, timeout: 20000, tools: [tool], tool: 'remember', messages: [{ role: 'user', content: `<资料>\n${s.progress}\n${s.chat.map((c) => (c.me ? '阿码：' : '他：') + c.text).join('\n').slice(-6000)}\n</资料>` }] });
+      const r = await callModel(conf, { system: '你在整理一节课的记录。只写学习习惯、容易混淆的地方、和目标有关的事。健康、家庭、收入、证件、住址、别人的事一律不记。没有依据就返回空数组。已经记过的意思不要换个说法再记。不写进度：哪个实验做没做、作业写没写都不记，这些程序自己会记。不写「他」「她」，直接写事情，比如「听到比方更容易懂」。', maxTokens: 500, timeout: 20000, tools: [tool], tool: 'remember', messages: [{ role: 'user', content: `<已经记过的>\n${(s.notes || []).map((n) => n.text).join('\n') || '无'}\n</已经记过的>\n<资料>\n${s.progress}\n${s.chat.map((c) => (c.me ? '阿码：' : '他：') + c.text).join('\n').slice(-6000)}\n</资料>` }] });
       const n = ((r.tools[0] || {}).input || {}).notes;
-      return (Array.isArray(n) ? n : []).filter((x) => x && typeof x.text === 'string' && typeof x.why === 'string').slice(0, 2).map((x) => ({ text: x.text.slice(0, 120), why: x.why.slice(0, 160) }));
+      return (Array.isArray(n) ? n : []).filter((x) => x && typeof x.text === 'string' && typeof x.why === 'string').slice(0, 2).map((x) => ({ text: oneField(x.text).slice(0, 120), why: oneField(x.why).slice(0, 160) })).filter((x) => x.text.length > 3 && !/未完成|没完成|未答|没答|还没(?:做|写|跑|交)|实验\s*\d|\.(?:md|py)|作业/.test(x.text)).map((x) => ({ text: x.text.replace(/^(?:他|她|学员|该学员)/, ''), why: x.why }));
     },
   };
 }
+/** 模型有时把 JSON 的下一格也写进这一格里：从那里截断 */
+const oneField = (t) => t.split(/["'”’」]?\s*[,，]\s*\\?["'“‘]?(?:why|text)\\?["'”’]?\s*[:：]/)[0].replace(/[\\{}[\]"]/g, '').trim();
 module.exports = { makeBrain, rawCall, Sentences, clean, parseDraw, whyFailed, systemFor, TAG };

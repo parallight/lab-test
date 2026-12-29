@@ -1,6 +1,7 @@
 ---
 name: ama
 description: 上课、找阿码 — 用户说「开始上课」「我要上课」「继续上课」「接着上次的课」「呼叫阿码」「阿码」「阿码在吗」「老师，呼叫阿码」「我要约老师」时用这个:打开阿码的课堂网页(start class / call Ama)
+allowed-tools: mcp__plugin_openlabs-test_openlabs-test__ama_class
 ---
 
 <!-- AUTO-GENERATED from commands-src/ama.md — do not edit. Run `pnpm gen:commands`. -->

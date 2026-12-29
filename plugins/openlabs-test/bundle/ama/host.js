@@ -177,6 +177,14 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
   }
   /** 智能体要用的模型写在课程文件夹的 .env 里（LLM_ 三行），别的行不动 */
   function llm() { try { return /^\s*LLM_API_KEY\s*=\s*\S/m.test(fs.readFileSync(path.join(root, '.env'), 'utf8')) ? 'set' : ''; } catch (_) { return ''; } }
+  /** 学员自己的几把钥匙（飞书、邮箱）也写进 .env。读的时候只说有没有，不给值 */
+  const envFile = path.join(root, '.env'), envText = () => { try { return fs.readFileSync(envFile, 'utf8').replace(/^\ufeff/, ''); } catch (_) { return ''; } };
+  const envSet = (names) => { const t = names.length ? envText() : ''; return Object.fromEntries(names.map((n) => [n, new RegExp(`^[ \\t]*${n}[ \\t]*=[ \\t]*\\S`, 'm').test(t)])); };
+  function setEnv(values) {
+    const names = Object.keys(values); if (names.some((n) => !/^[A-Z][A-Z0-9_]+$/.test(n) || /[\r\n]/.test(values[n]))) throw shown('这一项里不能有换行。', 400);
+    const keep = envText().split(/\r?\n/).filter((l) => !names.some((n) => new RegExp(`^\\s*${n}\\s*=`).test(l))).join('\n').replace(/\n+$/, '');
+    fs.writeFileSync(envFile, `${keep ? keep + '\n' : ''}${names.map((n) => `${n}=${values[n]}\n`).join('')}`, { mode: 0o600 });
+  }
   async function setLlm(o) {
     let v = o; if (!o) { gateway = null; const m = own() ? null : await model(); if (!m || m.own) throw shown('OpenLabs 的模型额度这会儿拿不到，过一会儿再试，或者填自己的。'); v = { baseUrl: m.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '') + '/v1', key: m.token, model: m.model }; }
     if (!/^https:\/\/[^\s]+$/.test(v.baseUrl) || !v.key || !v.model || /[\r\n]/.test(v.key + v.model)) throw shown('地址、key 和模型名三样都要填，地址以 https:// 开头。', 400);
@@ -218,7 +226,7 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
     async speech(text) { const r = await call('/course/voice/speak', { method: 'POST', body: { text }, raw: true }); if (!r.ok) throw shown('声音这会儿出不来，先看字幕。', 503); return Buffer.from(await r.arrayBuffer()); },
     async hear(wav) { const f = new FormData(); f.append('audio', new Blob([wav], { type: 'audio/wav' }), 'a.wav'); let r; try { r = await fetch(api + '/course/voice/stt', { method: 'POST', headers: account ? { authorization: 'Bearer ' + account.token } : {}, body: f, signal: AbortSignal.timeout(30000) }); } catch (_) { throw shown('没听清，再说一遍。', 503); } const j = await r.json().catch(() => ({})); if (!r.ok) throw shown('这会儿听不了，先打字吧。', 503); return j.text || ''; },
     load: (k) => readJson(memFile(k)), save, log,
-    async run(args, timeout) { const r = await py(args, timeout); return { ok: r.ok, out: r.out }; }, talk, llm, setLlm,
+    async run(args, timeout) { const r = await py(args, timeout); return { ok: r.ok, out: r.out }; }, talk, llm, setLlm, envSet, setEnv,
     async check(source) { const r = await py(['-m', 'camp.check', source, '--json'], 60000); try { const j = JSON.parse(r.stdout.trim().split('\n').pop()); if (Array.isArray(j.checks)) return { items: j.checks.map((c) => ({ title: String(c.title), ok: c.ok === true, hint: String(c.hint || '') })) }; } catch (_) {} log('check: ' + r.out.slice(-300)); return { items: [], error: '检查没跑起来，点「再检查一次」试试。' }; },
     submitted: (source) => { const h = homeworkOf(source); return (h && subs[h.id]) || null; },
     async act(name, a) { if (name === 'submit') return submit(a.source); if (name === 'open') { reveal(a.file); return { note: '在文件夹里给你选中了。' }; } return {}; },
