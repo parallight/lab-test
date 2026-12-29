@@ -240,7 +240,8 @@ async function enter() {
   if (view !== 'lesson') { if (view === 'plan') speak(st.plan?.fits === false ? ['时间有点紧，不过没关系。', '我把最重要的排在了前面。'] : ['我按你的时间排好了。', '每次学一节就好，不用赶。']); if (view === 'record') speak(over ? ['今天就到这儿，辛苦了。', online ? '这一页可以关掉，下次打开接着上。' : '这一页可以关掉，下次说一声「开始上课」就行。'] : ['这里记着你学会了什么，也记着我对你的了解。', '哪里不对，直接改掉。']); return; }
   const b = beat(); if (!b) return;
   if (st.guide) { speak(guideSay || [st.guide.ask || '我们接着刚才的来。']); guideSay = null; return; }
-  const plain = b.say.map((s) => (online && b.prompt ? fill(s).replace(/复制过去/g, '看一遍') : fill(s)));
+  const none = b.results && !hasResults(); // 换了电脑、还没跑过：上面没有结果，就不能说「放在上面了」
+  const plain = b.say.map((s) => (online && b.prompt ? fill(s).replace(/复制过去/g, '看一遍') : fill(s))).map((s) => (none ? s.replace(/你(?:刚才的|跑出来的)结果我放在上面了(?:，照着它写|，写的时候可以看)?。/, '想想你前面跑出来的结果，照着它写。') : s));
   // 课程里按职业写好的比方，插在最后一句前面。不现编：编出来的常常不对
   const like = b.like?.[st.profile?.job];
   speak(like ? [...plain.slice(0, -1), fill(like), ...plain.slice(-1)] : plain);
@@ -493,13 +494,14 @@ function write(b) {
   const later = () => { clearTimeout(t); t1 = true; t = setTimeout(save, 900); };
   const look = h('button', { class: 'btn2', onclick: async () => { look.disabled = true; look.textContent = '阿布在看…'; await save(); hush(); const mine = run; face.thinking = true; talk = { you: '', lines: [], now: -1, live: false }; drawTalk(); let r; try { r = await post('review', { i: st.at }); } catch (e) { r = { lines: [e.message] }; } look.disabled = false; look.textContent = '让阿布看看'; if (mine !== run) return; face.thinking = false; speak(r.lines); await refresh(); if (r.guide) return openGuide(r); ui.lacking = b.check ? !checkOf(b.check)?.ok : !el.full; setStatus(); } }, '让阿布看看');
   const holder = h('div', { class: 'forms' }, h('p', { class: 'soft' }, '正在打开…'));
-  stage([h('h1', {}, fill(b.title)), b.results ? (st.unit.id === 'next-word' ? h('p', { class: 'reply' }, results()) : Object.keys(st.tails || {}).length ? h('details', {}, h('summary', {}, '看刚才运行的结果'), h('pre', { class: 'out' }, Object.values(st.tails).pop())) : null) : null, holder, h('div', { class: 'acts' }, look), el.seen], [el.foot]); setStatus();
+  stage([h('h1', {}, fill(b.title)), b.results && hasResults() ? (st.unit.id === 'next-word' ? h('p', { class: 'reply' }, results()) : h('details', {}, h('summary', {}, '看刚才运行的结果'), h('pre', { class: 'out' }, Object.values(st.tails).pop()))) : null, holder, h('div', { class: 'acts' }, look), el.seen], [el.foot]); setStatus();
   const full = (v) => { el.full = b.form.every((f, n) => (vals[n] ?? v[n] ?? '').trim().length >= 10 || (f.options && (vals[n] ?? v[n]))); }; // 没有对应检查的一段：每格都写了就能往下
   post('form', { i: st.at }).then((r) => { filled = () => full(r.values); filled(); holder.replaceChildren(...b.form.map((f, n) => { const v = r.values[n] || '';
     if (f.options) { const row = h('div', { class: 'opts', role: 'group', 'aria-label': f.title }, f.options.map((o) => h('button', { class: 'opt', type: 'button', 'aria-pressed': String(o === v), onclick: (e) => { row.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === e.currentTarget))); vals[n] = o; save(); } }, o))); return h('section', {}, h('h2', {}, f.title), row); }
     const id = 'f' + n, a = h('textarea', { class: 'area', id, rows: 3, oninput: () => { vals[n] = a.value; ui.typed = true; later(); }, onblur: () => { if (t1) save(); } }); a.value = v; return h('section', {}, h('label', { for: id }, h('h2', {}, f.title), f.tip || f.help ? h('p', { class: 'soft' }, (f.tip || f.help) + (f.list ? ' 一行写一条。' : '')) : null), a); })); setStatus(); }, (e) => holder.replaceChildren(h('p', { class: 'reply' }, e.message)));
 }
 /** 写记录时，把刚才的实验结果放在手边，不用回去翻 */
+const hasResults = () => (st.unit.id === 'next-word' ? !!(st.runs?.exp2?.vars?.prompt || st.runs?.exp3?.vars?.city || st.twice?.a) : Object.keys(st.tails || {}).length > 0);
 function results() { const k = st.runs?.exp2?.vars?.kinds, p = st.runs?.exp2?.vars?.prompt, c = st.runs?.exp3?.vars?.city, t = st.twice; return ['你刚才的结果：', p ? '句子「' + p + '」，' : '', k ? k + '。' : '', c ? '只看得见 1 个词时，它说小林在' + c + '。' : '', t?.a ? '你问了两遍「' + t.q + '」，第一次开头是「' + t.a.slice(0, 40) + '…」，第二次开头是「' + t.b.slice(0, 40) + '…」。' : ''].join(''); }
 function path(b) {
   const guess = /经常/.test(st.profile?.coding || '') ? 'pro' : 'basic';

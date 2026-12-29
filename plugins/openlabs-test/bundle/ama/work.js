@@ -54,6 +54,8 @@ function makeWork({ root, file, owned, course, git, who, log = () => {} }) {
     walk(''); if (over) log(`work: ${over} files too big to sync`); return { files: out, skip, orig, over };
   }
   async function tree() {
+    // 先问分支在不在：还没有这个分支时，Forgejo 的 git/trees 回的是 400，不是 404
+    const has = await git('GET', `/branches/${BRANCH}`); if (has.status === 404) return null; if (has.status !== 200) throw new Error('branch ' + has.status);
     const out = new Map(); for (let page = 1; page <= 20; page++) {
       const r = await git('GET', `/git/trees/${BRANCH}?recursive=1&per_page=1000&page=${page}`); if (r.status === 404) return null; if (r.status !== 200) throw new Error('tree ' + r.status);
       const t = r.j.tree || []; for (const e of t) if (e.type === 'blob' && e.path.startsWith(DIR)) out.set(e.path.slice(DIR.length), e.sha); if (!r.j.truncated || !t.length) break;

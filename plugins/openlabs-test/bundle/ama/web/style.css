@@ -126,7 +126,9 @@ details summary{cursor:pointer;color:var(--green);padding:6px 0}a.btn2{text-deco
   .ama canvas,.ama .flat{flex:none;height:230px}.talk{max-height:none}.board{padding:26px 20px 12px;overflow:visible}.foot{padding:14px 20px 22px;flex-wrap:wrap}.foot .soft{flex-basis:100%}
   .two,.vs{grid-template-columns:1fr}.big{font-size:28px}.code{max-height:60vh}
   .gflow{flex-direction:column;gap:30px}.gflow li{flex:none}.gflow li:not(:last-child)::after{content:"↓";right:auto;left:28px;top:auto;bottom:-32px;transform:none}.bench{flex-direction:column}.edit{min-height:320px}.files{flex:none;max-height:180px}.out{min-height:200px}
-  .door{grid-template-columns:1fr;grid-template-rows:46vh auto;padding:0 22px 30px}.door .big{font-size:38px}
+  .door{grid-template-columns:1fr;grid-template-rows:46vh auto;align-content:start;align-items:start;gap:14px;padding:0 22px 30px}
+  .door canvas{--side:linear-gradient(90deg,transparent,#000 9%,#000 91%,transparent);--foot:linear-gradient(#000 70%,transparent 93%);-webkit-mask-image:var(--side),var(--foot);-webkit-mask-composite:source-in;mask-image:var(--side),var(--foot);mask-composite:intersect} /* 上下排时人像下边淡出，不留一条硬边 */
+ .door .big{font-size:38px}
 }
 .bars{flex-basis:100%;display:flex;flex-direction:column;gap:8px}.bars:empty{display:none}.bar{background:var(--sun);border-radius:14px;padding:9px 16px;font-size:16px;line-height:1.5;overflow-wrap:anywhere}.top:has(.bar){flex-wrap:wrap;padding:12px 0;row-gap:12px}
 
@@ -147,7 +149,7 @@ details summary{cursor:pointer;color:var(--green);padding:6px 0}a.btn2{text-deco
   .facts{grid-template-columns:1fr auto;gap:2px 12px;font-size:17px}.facts dt{grid-column:1/-1;font-size:15px;margin-top:8px}
   .code{font-size:15px;max-height:46vh}.sheet{font-size:16px;line-height:1.7}.sheet textarea{padding-left:2.9em;padding-right:10px}.back div{padding:0 10px 0 2.9em}.back i{width:2.2em;font-size:13px}.edit{min-height:260px;max-height:46vh}.code div{grid-template-columns:2.6em 1fr;padding-right:10px}.code div span:first-child{padding-right:.6em}.bar1{flex-wrap:wrap;gap:6px 12px}.bar1 .soft{flex:1;font-size:14px}.bar1 .run{min-height:44px}.out{font-size:14px;padding:13px 14px;min-height:0;max-height:44vh}.term{min-height:220px}
   .try{margin-top:10px}.try .opt{font-size:16px;padding:10px 15px;min-height:44px}.link{min-height:40px}.checks li{font-size:17px}.checks small{font-size:15px}
-  .door{grid-template-rows:38vh auto;padding:0 18px 26px}.door .big{font-size:30px}.door p{font-size:18px}.ready{font-size:19px}.ready small{font-size:15px;display:block}
+  .door{grid-template-rows:44vh auto;padding:0 18px 26px}.door .big{font-size:30px}.door p{font-size:18px}.ready{font-size:19px}.ready small{font-size:15px;display:block}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 
