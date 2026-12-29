@@ -42,7 +42,7 @@ function makePlan({ units, start, today, minutes, done = [] }) {
 /** 给阿码看的计划:他问来不来得及、先学什么,只照这个答 */
 function planText(p) {
   if (!p) return ''; const on = p.units.filter((u) => u.date && !u.done), rest = p.units.filter((u) => !u.date && !u.done).length;
-  return [p.startsIn === null ? '直播课时间还没定。' : `直播课${p.startsIn > 0 ? `大概还有 ${p.startsIn} 天开始` : '已经开始了'}，最好在大概 ${p.days} 天内学完。开课时间可能会调整：他问具体哪天，就说大概还有几天、时间定了会告诉他，不要算出或猜一个日期。`, `他每天学 ${p.minutes} 分钟。`,
+  return [p.startsIn === null ? '直播课时间还没定。' : `直播课${p.startsIn > 0 ? `大概还有 ${p.startsIn} 天开始` : '已经开始了'}，最晚开课后一周左右学完就来得及。开课时间可能会调整：他问具体哪天，只答一句：日期还可能调整，我只知道大概还有几天。不要算出或猜一个日期，不说会通知他，也不说去问谁、去哪里看。`, `他每天学 ${p.minutes} 分钟。`,
     p.fits ? '必学的部分排得下。' : `必学的部分排不下：要全学完，每天得 ${p.need} 分钟。所以先学下面排上的这几节，别的开课后再补，不影响听直播课。`,
     `按顺序：${on.slice(0, 8).map((u) => `${u.date.slice(5)} ${u.title}${u.open ? '' : '（还没开放）'}`).join('；')}${on.length > 8 ? `；后面还有 ${on.length - 8} 节` : ''}。`, rest ? `另外 ${rest} 节以后再补。` : ''].join('');
 }

@@ -34,6 +34,8 @@ function clean(raw) {
   if (/学员|这个学生|系统提示|提示词|调用工具|语气标记|按照要求|我(?:需要|应该|要)(?:先)?(?:回复|回答|生成|输出)/.test(s)) return '';
   // 把学员叫成「他」、说自己该怎么教 = 心里话说出了口
   if (/(?:^|[，,。；：\s])(?:他|她|这位(?:同学|朋友)?|对方|用户)(?:现在|刚才|刚刚|其实|好像|似乎|可能|已经|还|又|也|只是|不是)*(?:想|问|说|要|需要|希望|在问|在说|在等|没有?|觉得|看到|不懂|卡|选|写了|提到)/.test(s) || /我(?:不|不能|也)?(?:应该|该|得|需要|必须|可以)(?:先|再|直接|避免|继续)?(?:帮他|给他|让他|引导|调|告诉他|编造|确认|避免|回应|说明|解释)|不(?:应该|能|要)编造|book_teacher|go_to_step|show_code/.test(s)) return '';
+  if (/^你(?:帮|给|让|告诉|引导)(?:他|她)/.test(s)) return ''; // 把给自己的安排念出来了
+  if (/(?:定|确定|有消息|公布)了?.{0,8}(?:通知|告诉)你|班主任|群(?:通知|公告|里)/.test(s)) return ''; // 它通知不了谁，也不知道有没有群
   return tag + s;
 }
 /** 说了要帮他找老师，就真的打开预约页面；转告、回复这类做不到的承诺不说 */
@@ -217,7 +219,7 @@ function makeBrain(usage, getConf) {
       const tool = { name: 'remember', description: '记下以后讲课用得上的了解', input_schema: { type: 'object', required: ['notes'], properties: { notes: { type: 'array', maxItems: 2, items: { type: 'object', required: ['text', 'why'], properties: { text: { type: 'string', description: '一句话，比如「听到比方更容易懂」' }, why: { type: 'string', description: '依据：他说了什么或做了什么，照实写' } } } } } } };
       const r = await callModel(conf, { system: '你在整理一节课的记录。只写学习习惯、容易混淆的地方、和目标有关的事。健康、家庭、收入、证件、住址、别人的事一律不记。没有依据就返回空数组。已经记过的意思不要换个说法再记。不写进度：哪个实验做没做、作业写没写都不记，这些程序自己会记。不写「他」「她」，直接写事情，比如「听到比方更容易懂」。', maxTokens: 500, timeout: 20000, tools: [tool], tool: 'remember', messages: [{ role: 'user', content: `<已经记过的>\n${(s.notes || []).map((n) => n.text).join('\n') || '无'}\n</已经记过的>\n<资料>\n${s.progress}\n${s.chat.map((c) => (c.me ? '阿码：' : '他：') + c.text).join('\n').slice(-6000)}\n</资料>` }] });
       const n = ((r.tools[0] || {}).input || {}).notes;
-      return (Array.isArray(n) ? n : []).filter((x) => x && typeof x.text === 'string' && typeof x.why === 'string').slice(0, 2).map((x) => ({ text: oneField(x.text).slice(0, 120), why: oneField(x.why).slice(0, 160) })).filter((x) => x.text.length > 3 && !/未完成|没完成|未答|没答|还没(?:做|写|跑|交)|实验\s*\d|\.(?:md|py)|作业/.test(x.text)).map((x) => ({ text: x.text.replace(/^(?:他|她|学员|该学员)/, ''), why: x.why }));
+      return (Array.isArray(n) ? n : []).filter((x) => x && typeof x.text === 'string' && typeof x.why === 'string').slice(0, 2).map((x) => ({ text: oneField(x.text).slice(0, 120), why: oneField(x.why).slice(0, 160) })).filter((x) => x.text.length > 3 && !/未完成|没完成|未答|没答|还没(?:做|写|跑|交)|实验\s*\d|\.(?:md|py)|作业/.test(x.text)).map((x) => ({ text: x.text.replace(/^(?:他|她|学员|该学员)/, ''), why: x.why.replace(/(?<!其)他(?!们|人)|她(?!们)/g, '学员') }));
     },
   };
 }

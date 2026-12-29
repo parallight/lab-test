@@ -21,6 +21,8 @@ const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); }
 function writePrivate(file, text) { fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 }); const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}`; fs.writeFileSync(tmp, text, { mode: 0o600, flag: 'wx' }); fs.renameSync(tmp, file); }
 /** 课程自带、学员不会改的文件：更新时总是换新。其余的只在学员没改过时才换 */
 const courseOwned = (rel) => /^(?:camp|grader|ama|mentor|intro)\/|(?:^|\/)(?:tests|video)\/|(?:^|\/)(?:homework|README)\.md$|rubric\.json$|^(?:AGENTS|CLAUDE)\.md$|^course\.json$/.test(rel);
+/** 学员是高顿的正式学员，登录走高顿站：浅色中文的登录页，也认发给他们的初始密码。两边是同一个账号库 */
+const LOGIN = { 'https://openlabs.live': 'https://gd.openlabs.live', 'https://test.openlabs.live': 'https://test-gd.openlabs.live' };
 const siteOf = (base, dev) => { const s = String(base || '').replace(/\/+$/, ''); return SITES.includes(s) || (dev && /^http:\/\/127\.0\.0\.1:\d+$/.test(s)) ? s : SITES[0]; };
 
 function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env, folder, dev = env.AMA_DEV === '1' }) {
@@ -44,7 +46,7 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
   /* ---------- 登录：浏览器去 OpenLabs 登录，带着一次性码回到这台电脑（PKCE，码离开这里的 verifier 没用） ---------- */
   function loginUrl(port) {
     const verifier = b64(crypto.randomBytes(32)), state = b64(crypto.randomBytes(18)); pending = { verifier, state, at: Date.now() };
-    return `${site}/lab/alms/connect?${new URLSearchParams({ c: b64(crypto.createHash('sha256').update(verifier).digest()), s: state, r: 'local-' + port })}`;
+    return `${LOGIN[site] ? LOGIN[site] : site + '/lab'}/alms/connect?${new URLSearchParams({ c: b64(crypto.createHash('sha256').update(verifier).digest()), s: state, r: 'local-' + port })}`;
   }
   async function redeem(code, state) {
     const p = pending; if (!p || state !== p.state || Date.now() - p.at > 15 * 60000 || typeof code !== 'string') throw shown('这次登录不是从这里发起的，或者放太久了。回到课堂再点一次「登录」。', 400);
@@ -150,7 +152,7 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
     }
     return out;
   }
-  const keep = (s) => ({ id: String(s.id || ''), status: s.status, score: typeof s.score === 'number' ? s.score : null, max: s.maxScore || 10, feedback: typeof s.feedback === 'string' ? s.feedback.slice(0, 6000) : '' });
+  const keep = (s) => ({ id: String(s.id || ''), status: s.status, score: typeof s.score === 'number' ? s.score : null, max: s.maxScore || 10, feedback: typeof s.feedback === 'string' ? s.feedback.slice(0, 6000) : '', at: String(s.created_at || s.createdAt || '') });
   async function history() { try { const r = await call('/alms/submissions?course=' + COURSE); if (r.ok) for (const s of [...(r.j.submissions || [])].reverse()) { subs[s.homework] = keep(s); if (s.status === 'grading' && Date.now() - Date.parse(s.created_at || s.createdAt || 0) < 1800000) poll(s.homework, s.id); } } catch (e) { log('history: ' + e.message); } }
   async function poll(hw, id) {
     if (polling.has(id)) return; polling.add(id);
@@ -223,7 +225,16 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
     outline: () => mergeOutline(readJson(path.join(root, 'ama', 'outline.json')), config), signedIn: () => !!account, email: () => (account ? account.email : ''), learnerKey: learner,
     path: ownPath, setPath: (p) => fs.writeFileSync(path.join(root, 'my-path.json'), JSON.stringify({ path: p }) + '\n'),
     booking, model, setModel, ownModel: () => !!own(),
-    async speech(text) { const r = await call('/course/voice/speak', { method: 'POST', body: { text }, raw: true }); if (!r.ok) throw shown('声音这会儿出不来，先看字幕。', 503); return Buffer.from(await r.arrayBuffer()); },
+    /** fixed：课程里写好的台词，不含学员的话。存在这台电脑上，同一句不再下载 */
+    async speech(text, fixed) {
+      const f = fixed && path.join(dir, 'voice', crypto.createHash('sha256').update(text).digest('hex') + '.mp3');
+      if (f) try { return fs.readFileSync(f); } catch (_) {}
+      const get = () => call('/course/voice/speak', { method: 'POST', body: { text, ...(fixed ? { fixed: true } : {}) }, raw: true });
+      let r = await get(); if (r.status === 429 || r.status >= 500) { await new Promise((ok) => setTimeout(ok, 1500)); r = await get(); }
+      if (!r.ok) throw shown('声音这会儿出不来，先看字幕。', 503);
+      const mp3 = Buffer.from(await r.arrayBuffer()); if (f && mp3.length) try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f + '.tmp', mp3); fs.renameSync(f + '.tmp', f); } catch (_) {}
+      return mp3;
+    },
     async hear(wav) { const f = new FormData(); f.append('audio', new Blob([wav], { type: 'audio/wav' }), 'a.wav'); let r; try { r = await fetch(api + '/course/voice/stt', { method: 'POST', headers: account ? { authorization: 'Bearer ' + account.token } : {}, body: f, signal: AbortSignal.timeout(30000) }); } catch (_) { throw shown('没听清，再说一遍。', 503); } const j = await r.json().catch(() => ({})); if (!r.ok) throw shown('这会儿听不了，先打字吧。', 503); return j.text || ''; },
     load: (k) => readJson(memFile(k)), save, log,
     async run(args, timeout) { const r = await py(args, timeout); return { ok: r.ok, out: r.out }; }, talk, llm, setLlm, envSet, setEnv,

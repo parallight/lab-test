@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { makePlan, planText, minutesOf, localToday, isDate } = require('./plan');
-const { makeBrain, whyFailed, clean } = require('./brain');
+const { makeBrain, whyFailed, clean, TAG } = require('./brain');
 
 const WEB = path.join(__dirname, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.webp': 'image/webp', '.json': 'application/json; charset=utf-8' };
@@ -57,6 +57,14 @@ function runDigest(want, file) {
 }
 
 /** d = host.js 的 makeHost()；o = { version, quit } */
+/** 检查的提示里写的是命令，学员在大屏上看不到终端：换成「到哪一步点运行」 */
+function sayStep(hint, beats) {
+  const of = beats.filter((b) => b.cmd || (b.run && b.file)).map((b) => ({ title: b.title, line: (b.cmd || [b.file]).join(' ') }));
+  return String(hint).replace(/(运行(?:一次)? )?python ((?:-m )?[\w./-]+(?: [\w-]+)*)/g, (all, go, line) => {
+    const file = line.replace(/^-m /, '').split(' ')[0], m = of.find((x) => x.line === line) || of.find((x) => x.line.startsWith(line)) || of.find((x) => line === file && x.line.includes(file)) || of.find((x) => line.startsWith(x.line));
+    return m ? (go ? `到「${m.title}」那一步点「运行」` : `「${m.title}」`) : all;
+  });
+}
 function makeClassroom(d, o = {}) {
   let key = crypto.randomBytes(24).toString('base64url');
   const brain = makeBrain(d.usage, async () => { const c = await d.model(); if (!c) { const e = new Error('no_model'); e.status = 401; throw e; } return c; });
@@ -143,7 +151,7 @@ function makeClassroom(d, o = {}) {
   function state() {
     const l = lesson(), p = l ? prog() : null;
     if (l) proofs(l);
-    const sub = l ? d.submitted(l.source) : null, ran = l ? runs(l) : {};
+    const got = l ? d.submitted(l.source) : null, sub = got && { ...got, old: !!got.at && Date.parse(got.at) < Date.parse(p.startedAt) }, ran = l ? runs(l) : {};
     return {
       v: o.version, setup: d.setup(), folder: d.folder, email: d.email(), signedIn: d.signedIn(), contact: mem.contact, profile: mem.profile, notes: mem.notes, voice: mem.voice, plan: plan(), path: d.path(), touched,
       at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) || quick(l) : 0, quick: !!l && !ahead(l, ran) && quick(l) > 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', env: l && d.envSet ? d.envSet(envOf(l.beats[p.at])) : {}, checks, checkError, submit: sub,
@@ -157,6 +165,8 @@ function makeClassroom(d, o = {}) {
     const me = mem, unit = unitId, fresh = me.chat.filter((c) => !c.me && c.at > noted).length; if (fresh < min || !d.signedIn()) return; noted = now();
     try { const got = await brain.remember(brief()); if (me !== mem) return; for (const n of got) if (!mem.notes.some((x) => x.text === n.text)) mem.notes.push({ id: crypto.randomBytes(5).toString('hex'), unit, ...n, at: now() }); const mine = mem.notes.filter((n) => n.unit === unit).slice(0, -3); mem.notes = mem.notes.filter((n) => !mine.includes(n)).slice(-30); /* 一节最多留 3 条 */ save(); } catch (e) { failed(e); }
   }
+  /** 这句是不是写好的台词（课文或网页里原样有的）。带了学员名字、或者是模型现说的，都不算 */
+  const ownLine = (text) => { const has = (x) => (typeof x === 'string' ? x.replace(TAG, '').trim() === text : !!x && typeof x === 'object' && Object.values(x).some(has)); return has(lesson()) || fs.readFileSync(path.join(WEB, 'app.js'), 'utf8').includes(`'${text}'`); };
   const push = () => { if (!clients.size) return; const s = `data: ${JSON.stringify(state())}\n\n`; touched = ''; for (const c of clients) c.write(s); };
 
   /** 模型要知道的情况：课、学员、走到哪、实验结果 */
@@ -170,7 +180,7 @@ function makeClassroom(d, o = {}) {
   }
   const failed = (e) => { if (e && [401, 403].includes(e.status)) modelOk = false; d.log('ama model: ' + (e && (e.message || e))); return whyFailed(e, d.ownModel && d.ownModel()); };
 
-  async function runCheck() { const l = lesson(); if (!l || d.setup().step !== 'ready') return; const r = await d.check(l.source); checks = r.items; checkError = r.error || ''; proofs(l); push(); }
+  async function runCheck() { const l = lesson(); if (!l || d.setup().step !== 'ready') return; const r = await d.check(l.source); checks = Array.isArray(r.items) ? r.items.map((c) => (c.hint ? { ...c, hint: sayStep(c.hint, l.beats) } : c)) : r.items; checkError = r.error || ''; proofs(l); push(); }
   /** 盯着这一节会改的几个文件：学员在别的编辑器里一跑、一存，这边也知道 */
   async function poll() {
     if (!clients.size) return; const l = lesson(); if (!l) return;
@@ -247,7 +257,7 @@ function makeClassroom(d, o = {}) {
       if (b.do === 'submit') return (await d.act('submit', { source: l.source })) || {};
 if (b.do === 'run') {
         const i = Number(b.i), beat = l.beats[i], own = beat && (beat.run || beat.cmd) && (!b.file || b.file === beat.file); if (!own && (!runnable(b.file) || !inRoot(b.file))) throw bad(400, '这个文件不能直接运行');
-        const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); return { ok: r.ok, out: String(r.out || '').slice(-8000) };
+        const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); return { ok: r.ok, out: sayStep(String(r.out || '').slice(-8000), lesson().beats) };
       }
       if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !(beat.chat || (beat.serve && beat.cmd))) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
       if (b.do === 'type') { if (!live) throw bad(409, '它已经停了，点「重新开始」。'); live.write(str(b.text, 1000)); return {}; }
@@ -331,7 +341,7 @@ if (b.do === 'run') {
       if (u.pathname === '/api/hear') { const wav = await read(req, 2000000); return json(200, { text: str(await d.hear(wav), 1000) }); }
       let b; try { b = JSON.parse((await read(req, 260000)).toString('utf8') || '{}'); } catch (e) { throw e.shown ? e : bad(400, '没看懂这个请求'); }
       if (!b || typeof b !== 'object') throw bad(400, '没看懂这个请求');
-      if (u.pathname === '/api/say') { const text = str(b.text, 400); if (!text) throw bad(400, '没有要念的话'); const mp3 = await d.speech(text); res.writeHead(200, { ...HEAD, 'content-type': 'audio/mpeg' }); return res.end(mp3); }
+      if (u.pathname === '/api/say') { const text = str(b.text, 400); if (!text) throw bad(400, '没有要念的话'); const mp3 = await d.speech(text, ownLine(text)); res.writeHead(200, { ...HEAD, 'content-type': 'audio/mpeg' }); return res.end(mp3); }
       sync(); if (!lesson() && !['profile', 'setting', 'forget', 'login', 'logout', 'retry', 'unit', 'contact', 'booking', 'book', 'booked', 'model'].includes(u.pathname.slice(5))) throw bad(409, '课程还没准备好，稍等一下。');
       if (u.pathname === '/api/chat') return await chat(req, res, b);
       const f = Object.prototype.hasOwnProperty.call(posts, u.pathname.slice(5)) && posts[u.pathname.slice(5)]; if (!f) throw bad(404, '没有这个功能');
@@ -360,4 +370,4 @@ if (b.do === 'run') {
     close() { stopLive(); clearInterval(timer); for (const c of clients) c.end(); if (server) server.close(); server = null; },
   };
 }
-module.exports = { makeClassroom, cleanMemory, runDigest, blank };
+module.exports = { makeClassroom, cleanMemory, runDigest, blank, sayStep };
