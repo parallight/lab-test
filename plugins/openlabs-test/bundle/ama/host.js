@@ -298,11 +298,13 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
     async act(name, a) { if (name === 'submit') return submit(a.source); if (name === 'open') { reveal(a.file); return { note: '在文件夹里给你选中了。' }; } return {}; },
   };
 }
-/** 课程仓库里的标准大纲 + 管理台改过的：开课日期、顺序、开没开、必学还是选学 */
+/** 人设和教学要求：去掉控制字符，最多 2000 字。服务器存的时候也洗过，这里再洗一次：服务器的版本可能更旧或更新 */
+const cleanPrompt = (t) => typeof t === 'string' ? t.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g, ' ').trim().slice(0, 2000) : '';
+/** 课程仓库里的标准大纲 + 管理台改过的：开课日期、顺序、开没开、必学还是选学、人设和教学要求 */
 function mergeOutline(base, conf) {
   const units = (base && Array.isArray(base.units) ? base.units : []).filter((u) => u && typeof u.id === 'string').map((u) => ({ ...u })), c = conf && typeof conf === 'object' ? conf : {}, over = Array.isArray(c.units) ? c.units : [];
   const by = new Map(units.map((u) => [u.id, u])), out = [];
   for (const o of over) { const u = o && by.get(o.id); if (!u) continue; by.delete(o.id); if (typeof o.open === 'boolean') u.open = o.open && u.ready !== false && !!u.lesson; if (['core', 'more', 'deep'].includes(o.level)) u.level = o.level; out.push(u); }
-  return { units: [...out, ...units.filter((u) => by.has(u.id))], start: typeof c.start === 'string' ? c.start : '' };
+  return { units: [...out, ...units.filter((u) => by.has(u.id))], start: typeof c.start === 'string' ? c.start : '', prompt: cleanPrompt(c.prompt) };
 }
 module.exports = { makeHost, mergeOutline, courseOwned, siteOf, SITES, COURSE, writePrivate, findPython };

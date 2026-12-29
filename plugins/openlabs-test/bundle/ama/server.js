@@ -229,7 +229,7 @@ function makeClassroom(d, o = {}) {
     for (const c of checks || []) lines.push(`检查「${c.title}」：${c.ok ? '过了' : '没过，' + c.hint}`);
     for (const e of mem.events.filter((e) => e.unit === unitId).slice(-8)) lines.push(`${{ guess: '猜', answer: '回答', guide: '一步一步引导', play: '在大屏上试了' }[e.kind] || e.kind}:${e.text}${e.ok === undefined ? '' : e.ok ? '（说对了）' : '（还没说清）'}`);
     for (const [i, t] of Object.entries(tails[unitId] || {}).slice(-3)) lines.push(`运行「${(l.beats[i] || {}).title || ''}」最后的输出：\n${t.slice(-900)}`);
-    return { lesson: l, at: p.at, tries: mem.events.filter((e) => e.unit === unitId && e.kind === 'answer' && e.i === p.at).length, path: d.path(), profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, guides: ladderList().map(({ id, title, steps }) => ({ id, title, ask: steps[0].ask })), files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
+    return { lesson: l, at: p.at, tries: mem.events.filter((e) => e.unit === unitId && e.kind === 'answer' && e.i === p.at).length, path: d.path(), extra: d.outline().prompt || '', profile: mem.profile, notes: mem.notes, chat: mem.chat.slice(-16), progress: lines.join('\n') || '刚开始', plan: planText(plan()), left: left(l, r), view, screen, guides: ladderList().map(({ id, title, steps }) => ({ id, title, ask: steps[0].ask })), files: [...new Set(l.beats.map((x) => x.file).filter((f) => f && f.endsWith('.py')))], beat: b };
   }
   const failed = (e) => { if (e && [401, 403].includes(e.status)) modelOk = false; d.log('ama model: ' + (e && (e.message || e))); return whyFailed(e, d.ownModel && d.ownModel()); };
 
