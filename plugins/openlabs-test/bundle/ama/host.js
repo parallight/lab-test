@@ -107,7 +107,10 @@ function makeHost({ site, home = os.homedir(), log = () => {}, env = process.env
   }
   const workState = { at: '', error: '', other: false }; let workTimer = null, workLast = 0;
   const work = makeWork({ root, file: path.join(dir, 'work.json'), owned: courseOwned, course: () => { const m = readJson(manifestFile) || {}; return m.root === root && m.files ? m.files : {}; }, git: gitCall, who: learner, log });
-  async function syncWork() {
+  /** 正在存的时候又来一次：等这次完了再存一遍。这中间改的，正在存的那次可能已经看过去了 */
+  let syncing = null, queued = null;
+  function syncWork() { if (!syncing) return (syncing = syncOnce().finally(() => { syncing = null; })); return (queued ||= syncing.then(() => { queued = null; return syncWork(); })); }
+  async function syncOnce() {
     if (!account || !hasCourse() || env.AMA_NO_SYNC === '1') return []; clearTimeout(workTimer); workTimer = null; workLast = Date.now(); const was = JSON.stringify([!!workState.error, workState.other, work.both().length]);
     let got = []; try { const r = await work.sync(); got = r.got; workState.other = r.stop === 'other'; workState.error = ''; if (r.ok) workState.at = new Date().toISOString(); if (r.sent || got.length) log(`work: sent ${r.sent || 0}, got ${got.length}`); } catch (e) { log('work: ' + (e.message || e)); workState.error = '代码还没存到账号里，会自动再试。'; workSoon(60000); }
     if (got.length) moved(got); if (got.length || was !== JSON.stringify([!!workState.error, workState.other, work.both().length])) changed(); return got;
