@@ -43,7 +43,7 @@ function tell(g, asked) {
   if (asked) return finish(g, 'told', [...g.x.tell, '先记到这儿，过一会儿我再问你一次。']);
   g.stage = 'again'; return [...g.x.tell, '换个例子，你再试一次。', g.x.again.ask];
 }
-/** 选了一个。返回阿码要说的话 */
+/** 选了一个。返回阿布要说的话 */
 function pick(g, n) {
   const q = question(g), o = optionsOf(g)[n]; if (!q || !o) return null;
   if (o.ok) {

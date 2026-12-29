@@ -1,7 +1,8 @@
-// 阿码的课堂。一次只给一件事：左边阿码说话，右边大屏，右下角只有一个主按钮。
+// 阿布的课堂。一次只给一件事：左边阿布说话，右边大屏，右下角只有一个主按钮。
 // 课程内容在课程仓库的 ama/lessons/*.json;进度只有一份，在本机的课堂服务里(ama/server.js)。
-import { Voice, Ears, notAnInterruption } from '/voice.js';
-import { face, mountFace } from '/face.js';
+import { Voice, Ears, notAnInterruption } from './voice.js';
+import { face, mountFace } from './face.js';
+import { call, listen, LOST, online, pageUrl, post, viewUrl, watchWake } from './net.js';
 
 const $app = document.getElementById('app');
 const tid = (id) => ({ 'data-testid': 'ama-' + id });
@@ -13,12 +14,6 @@ const h = (tag, attrs, ...kids) => {
   }
   for (const c of kids.flat(9)) if (c !== null && c !== undefined && c !== false) e.append(c.nodeType ? c : document.createTextNode(String(c)));
   return e;
-};
-const post = async (path, body) => {
-  const r = await fetch('/api/' + path, { method: 'POST', headers: { 'content-type': 'application/json', 'x-ama': '1' }, body: JSON.stringify(body || {}) });
-  const j = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(j.error || '没连上课堂。回到你的代码助手，说一声「开始上课」。');
-  return j;
 };
 
 let st = null;          // 服务端的状态
@@ -32,7 +27,9 @@ const el = {};          // 会单独更新的几块
 
 /* ---------------- 说话 ---------------- */
 const EMO = /[\[【]\s*(平静|开心|好奇|思考|惊讶|得意|委屈|坏笑)\s*[\]】]/g;
-function fill(s, more) { const v = { agent: st?.profile?.agent || '你的智能体', name: st?.profile?.name || '', ...more }; return s.replace(/\{(\w+)\}/g, (m, k) => v[k] ?? ''); }
+/** 手机上大屏在下面，不在右边 */
+const small = () => innerWidth <= 640, here = (s) => (small() ? s.replace(/右边(?!是用)/g, '下面') : s);
+function fill(s, more) { const v = { agent: st?.profile?.agent || '你的智能体', name: st?.profile?.name || '', ...more }; return here(s).replace(/\{(\w+)\}/g, (m, k) => v[k] ?? ''); }
 function drawTalk() {
   if (!el.talk) return; el.talk.dataset.busy = String(!!face.thinking);
   el.talk.className = 'talk' + (talk.live && talk.lines.length > 1 ? ' live' : '');
@@ -41,14 +38,14 @@ function drawTalk() {
   el.talk.querySelector('.now')?.scrollIntoView({ block: 'nearest' });
 }
 function hush() { voice.stop(); run++; face.thinking = false; }
-/** 阿码开口：先停下上一段。字幕整段都在，正在念的那句加深 */
+/** 阿布开口：先停下上一段。字幕整段都在，正在念的那句加深 */
 function speak(lines, { you = '', keep = false } = {}) {
   if (!keep) { voice.stop(); talk = { you, lines: [], now: -1, live: false }; }
   for (const raw of lines) line(raw);
   drawTalk();
 }
 function line(raw) {
-  let emo = null; const text = raw.replace(EMO, (_, e) => { emo ??= e; return ''; }).trim(); if (!text) return;
+  let emo = null; const text = here(raw).replace(EMO, (_, e) => { emo ??= e; return ''; }).trim(); if (!text) return;
   const t = talk, i = t.lines.push(text) - 1; t.live = !voice.muted && !!voice.ctx;
   voice.say(text, () => { if (t !== talk) return; t.now = i; face.emotion = emo || (i ? face.emotion : '开心'); drawTalk(); });
   drawTalk();
@@ -63,7 +60,7 @@ async function ask(text) {
   hush(); const mine = run;
   talk = { you: text, lines: [], now: -1, live: false }; face.thinking = true; face.emotion = '思考'; drawTalk();
   try {
-    const r = await fetch('/api/chat', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ama': '1' }, body: JSON.stringify({ text, view, screen: ui.extraText || '' }) });
+    const r = await call('chat', { body: { text, view, screen: ui.extraText || '' } });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '');
     const rd = r.body.pipeThrough(new TextDecoderStream()).getReader(); let buf = '';
     for (;;) {
@@ -97,7 +94,7 @@ async function toggleMic() {
     phrase: async (wav) => {
       face.listening = false; const spoken = voice.speaking ? talk.lines.join('') : '';
       try {
-        const r = await fetch('/api/hear', { method: 'POST', headers: { 'content-type': 'audio/wav', 'x-ama': '1' }, body: wav }); const j = await r.json();
+        const r = await call('hear', { body: wav, type: 'audio/wav' }); const j = await r.json();
         if (!r.ok) throw new Error(j.error);
         voice.duck(false);
         if (!j.text || (spoken && notAnInterruption(j.text, spoken))) return;
@@ -105,7 +102,7 @@ async function toggleMic() {
       } catch (e) { voice.duck(false); el.micNote.textContent = (e.message || '没听清') + ' 也可以打字。'; el.micNote.hidden = false; }
     },
   });
-  try { await ears.open(); listening = true; el.micNote.hidden = true; } catch { ears.close(); ears = null; el.micNote.textContent = '没拿到麦克风。点地址栏左边的图标允许麦克风，或者直接打字。'; el.micNote.hidden = false; setTimeout(() => { if (el.micNote.textContent.startsWith('没拿到')) el.micNote.hidden = true; }, 12000); }
+  try { await ears.open(); listening = true; el.micNote.hidden = true; } catch { ears.close(); ears = null; el.micNote.textContent = '没拿到麦克风。在浏览器的设置里允许这个网站用麦克风，或者直接打字。'; el.micNote.hidden = false; setTimeout(() => { if (el.micNote.textContent.startsWith('没拿到')) el.micNote.hidden = true; }, 12000); }
   drawMic();
 }
 function drawMic() { if (!el.mic) return; el.mic.textContent = listening ? '我在听' : '说话'; el.mic.classList.toggle('rec', listening); el.mic.setAttribute('aria-pressed', String(listening)); }
@@ -113,32 +110,44 @@ function drawMic() { if (!el.mic) return; el.mic.textContent = listening ? '我�
 /* ---------------- 骨架 ---------------- */
 function room() {
   el.talk = h('div', { ...tid('talk'), class: 'talk', 'aria-live': 'polite' });
-  el.input = h('input', { ...tid('input'), type: 'text', placeholder: '跟阿码说…', 'aria-label': '和阿码说话', autocomplete: 'off' });
+  el.input = h('input', { ...tid('input'), type: 'text', placeholder: '跟阿布说…', 'aria-label': '和阿布说话', autocomplete: 'off' });
   el.mic = h('button', { type: 'button', onclick: toggleMic }, '说话');
   el.micNote = h('p', { class: 'soft', hidden: true, role: 'status' });
-  el.steps = h('ol', { class: 'steps' }); el.stage = h('section', { class: 'stage' }); el.tools = h('div', { class: 'tools' });
+  el.steps = h('ol', { class: 'steps' }); el.stage = h('section', { class: 'stage' }); el.bar = h('div', { class: 'bars' }); el.tools = h('div', { class: 'tools' });
   $app.replaceChildren(h('div', { class: 'room' },
-    h('header', { class: 'top' }, h('div', { class: 'name' }, '阿码的课堂'), el.steps, el.tools),
+    h('header', { class: 'top' }, h('div', { class: 'name' }, '阿布', h('span', {}, '的课堂')), el.steps, el.tools, el.bar),
     h('aside', { class: 'ama' }, mountFace(() => { face.mouth = voice.lips(); }), el.talk, el.micNote,
       h('form', { class: 'ask', onsubmit: (e) => { e.preventDefault(); const t = el.input.value; el.input.value = ''; ask(t); } }, el.input, h('button', { ...tid('send'), type: 'submit' }, '发送'), el.mic)),
     el.stage));
   drawTop(); drawMic(); drawTalk();
 }
+/** 学员该知道的几件事：两边都改了同一个文件、代码还没存上、另一边也开着、课堂歇着 */
+function drawBars() {
+  if (!el.bar) return; const s = st.sync || {}, bar = (id, text, ...more) => h('p', { class: 'bar', role: 'status', ...tid('bar-' + id) }, h('span', {}, text), ...more), out = [];
+  if (resting) out.push(bar('rest', resting));
+  if (s.both?.length) { const x = s.both[0]; out.push(bar('both', `「${x.file}」在两个地方都改过，两份都留着：这里用的是 ${x.file}，另一份在 ${x.copy}。${s.both.length > 1 ? `还有 ${s.both.length - 1} 个文件也是这样。` : ''}`, h('button', { class: 'link', onclick: () => openFiles(x.copy) }, '看另一份'), h('button', { class: 'link', onclick: () => post('seen').then(refresh, () => {}) }, '知道了'))); }
+  if (s.other) out.push(bar('other', '这个文件夹里是另一个账号的代码，所以没有存到你的账号里。要在这台电脑上学，请先把它挪走，再重新打开课堂。'));
+  else if (s.error) out.push(bar('error', s.error));
+  if (st.elsewhere && !hideElse) out.push(bar('else', (st.elsewhere.online ? '网页上的课堂' : '你电脑上的课堂') + '也开着。两边都会存，学到哪一步以最后动过的为准。', h('button', { class: 'link', onclick: () => { hideElse = true; drawBars(); } }, '知道了')));
+  el.bar.replaceChildren(...out);
+}
+let resting = '', hideElse = false;
 function drawTop() {
-  if (!el.steps) return;
+  if (!el.steps) return; drawBars();
   const names = view === 'intake' ? ['认识你'] : st.unit?.steps || [], at = view === 'intake' ? 0 : beat()?.step ?? 0;
   el.steps.replaceChildren(...names.map((n, i) => h('li', { class: i < at ? 'ok' : i === at ? 'on' : '', 'aria-current': i === at ? 'step' : null }, n)));
   el.tools.replaceChildren(...[
-    h('button', { onclick: () => { voice.mute(!voice.muted); post('setting', { voice: !voice.muted }).catch(() => {}); drawTop(); drawTalk(); } }, voice.muted ? '打开声音' : '关掉声音'),
+    h('button', { onclick: () => { voice.mute(!voice.muted); post('setting', { voice: !voice.muted }).catch(() => {}); drawTop(); drawTalk(); } }, (small() ? ['开声音', '关声音'] : ['打开声音', '关掉声音'])[voice.muted ? 0 : 1]),
     view !== 'intake' && ui.extra?.type !== 'book' ? h('button', { ...tid('book'), onclick: () => openBook() }, '约高老师') : null,
-    view === 'lesson' && !ui.extra ? h('button', { onclick: openFiles }, '项目文件') : null,
-    view === 'lesson' || view === 'plan' ? h('button', { onclick: () => go('record') }, '学习记录') : null,
+    view === 'lesson' && !ui.extra ? h('button', { onclick: openFiles }, small() ? '文件' : '项目文件') : null,
+    view === 'lesson' || view === 'plan' ? h('button', { onclick: () => go('record') }, small() ? '记录' : '学习记录') : null,
     view === 'record' ? h('button', { onclick: () => go(st.profile ? 'lesson' : 'intake') }, '回到课上') : null].filter(Boolean));
 }
 const beat = () => st.unit?.beats[Math.min(st.at, st.unit.beats.length - 1)];
-function go(v) { hush(); view = v; ui = {}; if (!el.stage?.isConnected) room(); drawTop(); drawStage(); enter(); }
+function go(v) { hush(); view = v; ui = {}; if (!el.stage?.isConnected) room(); drawTop(); drawStage(); if (small()) scrollTo(0, 0); enter(); }
 function stage(kids, foot) {
   const to = view === 'lesson' && !ui.extra && st.ahead > st.at ? st.unit.beats[st.ahead] : null;
+  if (el.stage.parentNode) el.stage.parentNode.dataset.beat = view === 'lesson' && !ui.extra ? beat()?.type || '' : '';
   el.stage.replaceChildren(h('div', { class: 'board' }, to ? h('p', { class: 'reply', ...tid('ahead') }, st.quick ? '你常写代码，前面几步可以跳过。' : '后面几步你已经自己做过了。', h('button', { class: 'link', onclick: () => jump(st.ahead) }, '直接到「' + fill(to.title || to.ask) + '」')) : null, kids), foot ? h('div', { class: 'foot' }, foot) : ''); }
 const primary = (label, onclick, off) => h('button', { ...tid('next'), class: 'btn', onclick, disabled: !!off }, label);
 
@@ -147,27 +156,27 @@ function door() {
   if (st.setup?.step !== 'ready') return prep();
   const who = st.profile?.name;
   $app.replaceChildren(h('div', { class: 'door' }, mountFace(), h('div', { class: 'mid' },
-    h('h1', { class: 'big' }, who ? who + '，欢迎回来' : '嗨，我是阿码'),
+    h('h1', { class: 'big' }, who ? who + '，欢迎回来' : '嗨，我是阿布'),
     h('p', {}, st.profile ? '我们接着上次的地方继续：' + (st.unit?.title || '') + '。' : '我会陪你一步一步，做出一个真正属于你的智能体。不会写代码也没关系。'),
     h('div', { class: 'opts' }, h('button', { class: 'btn', onclick: () => enterRoom(true) }, st.profile ? '继续上课' : '开始上课'), h('button', { class: 'btn2', onclick: () => enterRoom(false) }, '先不开声音')),
-    h('p', { class: 'soft' }, '可以说话，也可以打字。随时能停下，下次从同一个地方继续。'))));
+    h('p', { class: 'soft' }, online ? '可以说话，也可以打字。随时能停下。换成手机或电脑打开，也从同一个地方继续。' : '可以说话，也可以打字。随时能停下，下次从同一个地方继续。'))));
 }
 /* ---------------- 第一次打开：登录、拿课程、准备 Python。一步一步给他看 ---------------- */
-const READY = [['signin', '登录'], ['member', '核对名单'], ['course', '拿课程文件'], ['python', '准备运行环境']];
+const READY = online ? [['wake', '打开你的课堂'], ['course', '拿课程文件'], ['python', '准备运行环境']] : [['signin', '登录'], ['member', '核对名单'], ['course', '拿课程文件'], ['python', '准备运行环境']];
 function prep() {
-  const x = st.setup, at = Math.max(0, READY.findIndex(([k]) => k === (x.step === 'not_member' ? 'member' : x.step)));
-  const again = h('button', { class: 'btn', ...tid('retry'), onclick: () => post('retry').catch(() => {}) }, '再试一次');
+  const x = online && ['signin', 'member'].includes(st.setup.step) ? { ...st.setup, step: 'wake' } : st.setup, at = Math.max(0, READY.findIndex(([k]) => k === (x.step === 'not_member' ? 'member' : x.step)));
+  const again = h('button', { class: 'btn', ...tid('retry'), onclick: () => (x.step === 'wake' ? begin() : post('retry').catch(() => {})) }, '再试一次');
   const login = async (e) => { const b = e.currentTarget; b.disabled = true; try { location.href = (await post('login')).url; } catch (err) { b.disabled = false; b.after(h('p', { class: 'reply' }, err.message)); } };
   const body = x.step === 'signin' ? [h('p', {}, '先用你报名时留的邮箱登录 OpenLabs。登录好会自动回到这里。'), x.error ? h('p', { class: 'reply', role: 'status' }, x.error) : null, h('div', { class: 'opts' }, h('button', { class: 'btn', ...tid('login'), onclick: login }, '去登录'))]
-    : x.step === 'not_member' ? [h('p', { class: 'reply', role: 'status' }, '「' + x.email + '」不在这门课的名单里。换成报名时留的邮箱试试；还是不行，就联系你的班主任。'), h('div', { class: 'opts' }, h('button', { class: 'btn', onclick: () => post('logout').catch(() => {}) }, '换个账号'), again)]
+    : x.step === 'not_member' ? [h('p', { class: 'reply', role: 'status' }, '「' + x.email + '」不在这门课的名单里。换成报名时留的邮箱试试；还是不行，就联系你的班主任。'), online ? null : h('div', { class: 'opts' }, h('button', { class: 'btn', onclick: () => post('logout').catch(() => {}) }, '换个账号'), again)]
     : [h('ol', { class: 'ready' }, READY.map(([k, n], i) => h('li', { class: i < at ? 'ok' : i === at ? 'on' : '' }, h('i', { 'aria-hidden': 'true' }, i < at ? '✓' : ''), n, i === at && x.text ? h('small', {}, x.text) : null))), x.error ? [h('p', { class: 'reply', role: 'status' }, x.error), h('div', { class: 'opts' }, again)] : h('p', { class: 'soft' }, '第一次会久一点，一般一两分钟。以后打开就很快了。')];
-  $app.replaceChildren(h('div', { class: 'door' }, mountFace(), h('div', { class: 'mid', ...tid('setup') }, h('h1', { class: 'big' }, x.step === 'signin' ? '嗨，我是阿码' : x.step === 'not_member' ? '这个账号还上不了课' : '我在准备教室'), body)));
+  $app.replaceChildren(h('div', { class: 'door' }, mountFace(), h('div', { class: 'mid', ...tid('setup') }, h('h1', { class: 'big' }, x.step === 'signin' ? '嗨，我是阿布' : x.step === 'not_member' ? '这个账号还上不了课' : '我在准备教室'), body)));
 }
 async function enterRoom(sound) { voice.mute(!sound); if (sound) await voice.unlock().catch(() => {}); go(st.profile ? 'lesson' : 'intake'); }
 
 /* ---------------- 认识你 ---------------- */
 const QUESTIONS = [
-  { k: 'name', q: '我该怎么称呼你？', say: ['嗨，我是阿码，很高兴认识你。', '先问你几个小问题，这样我才知道怎么讲你最听得懂。', '学的时候卡住了，随时可以说「我要约老师」，我帮你约高老师。'], hint: '写个昵称就好' },
+  { k: 'name', q: '我该怎么称呼你？', say: ['嗨，我是阿布，很高兴认识你。', '先问你几个小问题，这样我才知道怎么讲你最听得懂。', '学的时候卡住了，随时可以说「我要约老师」，我帮你约高老师。'], hint: '写个昵称就好' },
   { k: 'job', q: '{name}，你现在主要在做什么？', say: ['{name}，你好呀。'], options: ['在读书', '运营或市场', '财务或行政', '产品或项目', '写程序', '正在找工作'], hint: '也可以自己写' },
   { k: 'coding', q: '你写过代码吗？', say: ['不管写没写过，都能学。我只是想知道从哪里讲起。'], options: ['从来没有', '改过一点点', '经常写'] },
   { k: 'goal', q: '你最希望自己的智能体帮你做什么？', say: ['后面我会一直用你的这件事来举例子。'], options: ['帮我找工作', '帮我省下重复的活', '帮我学新东西'], hint: '说得越具体越好，比如「每天早上帮我找 5 个新岗位」' },
@@ -223,15 +232,15 @@ function drawStage() {
   if (st.guide) return guide();
   ({ guess, page, code, task, answer, write, path, submit, wrap, model })[b.type](b);
 }
-/** quiet：阿码正说着话切过去，别打断它 */
+/** quiet：阿布正说着话切过去，别打断它 */
 const jump = async (i, quiet) => { if (ui.wb && !(await ui.wb.save())) return; st.at = i; await post('at', { i }).catch(() => {}); if (!quiet) { hush(); await refresh(); return go('lesson'); } ui = {}; await refresh(); drawTop(); drawStage(); };
 const forward = async () => { const i = st.at; if (ui.wb && !(await ui.wb.save())) return; await ui.saving; hush(); st.guide = null; if (i + 1 < st.unit.beats.length) { const r = await post('at', { i: i + 1 }).catch(() => ({})); st.at = i + 1; if (r.guide) { st.guide = r.guide; guideSay = r.lines; } } go('lesson'); };
 const nav = (label, off, note) => [st.at ? h('button', { class: 'link', onclick: async () => { hush(); st.at--; await post('at', { i: st.at }).catch(() => {}); go('lesson'); } }, '上一步') : null, h('span', { class: 'soft' }, note || ''), primary(label, forward, off)];
 async function enter() {
-  if (view !== 'lesson') { if (view === 'plan') speak(st.plan?.fits === false ? ['时间有点紧，不过没关系。', '我把最重要的排在了前面。'] : ['我按你的时间排好了。', '每次学一节就好，不用赶。']); if (view === 'record') speak(over ? ['今天就到这儿，辛苦了。', '这一页可以关掉，下次说一声「开始上课」就行。'] : ['这里记着你学会了什么，也记着我对你的了解。', '哪里不对，直接改掉。']); return; }
+  if (view !== 'lesson') { if (view === 'plan') speak(st.plan?.fits === false ? ['时间有点紧，不过没关系。', '我把最重要的排在了前面。'] : ['我按你的时间排好了。', '每次学一节就好，不用赶。']); if (view === 'record') speak(over ? ['今天就到这儿，辛苦了。', online ? '这一页可以关掉，下次打开接着上。' : '这一页可以关掉，下次说一声「开始上课」就行。'] : ['这里记着你学会了什么，也记着我对你的了解。', '哪里不对，直接改掉。']); return; }
   const b = beat(); if (!b) return;
   if (st.guide) { speak(guideSay || [st.guide.ask || '我们接着刚才的来。']); guideSay = null; return; }
-  const plain = b.say.map((s) => fill(s));
+  const plain = b.say.map((s) => (online && b.prompt ? fill(s).replace(/复制过去/g, '看一遍') : fill(s)));
   // 课程里按职业写好的比方，插在最后一句前面。不现编：编出来的常常不对
   const like = b.like?.[st.profile?.job];
   speak(like ? [...plain.slice(0, -1), fill(like), ...plain.slice(-1)] : plain);
@@ -244,7 +253,7 @@ function guess(b) {
 }
 function page(b) {
   if (ui.frame) return;
-  ui.frame = h('iframe', { src: '/page/' + b.page, title: b.title, sandbox: 'allow-scripts' });
+  ui.frame = h('iframe', { src: pageUrl(b.page), title: b.title, sandbox: 'allow-scripts' });
   stage([h('h1', {}, fill(b.title)), ui.frame], nav(b.next));
 }
 async function code(b) {
@@ -259,7 +268,7 @@ async function code(b) {
 }
 function codeBox(lines, at, many = 1) {
   const box = h('div', { class: 'code', tabindex: 0, 'aria-label': '代码' }, lines.map((l, i) => h('div', { class: at >= 0 && i >= at && i < at + many ? 'hit' : '' }, h('span', {}, i + 1), h('span', {}, l || ' '))));
-  if (at >= 0) requestAnimationFrame(() => { const d = box.children[at]; if (d) box.scrollTop = d.offsetTop - box.offsetTop - box.clientHeight / 2 + 20; });
+  if (at >= 0) requestAnimationFrame(() => { const d = box.children[at]; if (d) box.scrollTop = d.offsetTop - box.offsetTop - box.clientHeight / 2 + 20; if (d && small()) box.scrollIntoView({ block: 'end' }); });
   return box;
 }
 const act = (what, extra) => async (e) => { const btn = e.currentTarget; btn.disabled = true; try { const r = await post('act', { do: what, ...extra }); ui.note = r.note || ''; } catch (x) { ui.note = x.message; } btn.disabled = false; drawStage(); };
@@ -295,17 +304,17 @@ function workbench({ file, find, run: canRun, list, input }) {
   w.run = async () => {
     runBtn.disabled = true; runBtn.textContent = '正在运行…'; out.hidden = false; out.textContent = '';
     try { if (await w.save()) { const r = await post('act', { do: 'run', file: w.file, i: st.at, input: arg?.value }); ui.ran = (ui.ran || 0) + 1; if (r.ok && ui.done && beat().type === 'code') ui.done.textContent = '继续'; out.textContent = tidy(r.out) || '（没有输出）'; out.classList.toggle('bad', !r.ok); if (r.guide) { await w.save(); openGuide(r); speak(r.lines); return; } if (!r.ok) ask1('我运行 ' + w.file + ' 报错了，帮我看看是哪里不对。', r.out); else if (beat().want?.check) { await refresh().catch(() => {}); const c = [].concat(beat().want.check).map(checkOf).find((x) => x && !x.ok); if (c) speak(['跑好了，这一步还差一点。', c.hint]); } } } catch (e) { out.textContent = e.message; }
-    runBtn.disabled = false; runBtn.textContent = '▶ 再运行一次'; if (!ui.extra) drawStage();
+    runBtn.disabled = false; runBtn.textContent = '▶ 再运行一次'; if (!ui.extra) drawStage(); if (small()) out.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   };
   ta.addEventListener('input', () => { w.dirty = true; hot = -1; draw(); state.textContent = '正在保存…'; clearTimeout(w.saving); w.saving = setTimeout(() => w.save(), 900); });
   ta.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.shiftKey && /\.py$/.test(w.file) && !w.ro) { e.preventDefault(); ta.setRangeText('    ', ta.selectionStart, ta.selectionEnd, 'end'); ta.dispatchEvent(new Event('input')); } if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); w.save(); } });
   runBtn.onclick = w.run;
   const showFiles = async () => { side.hidden = false; const r = await post('files'); side.replaceChildren(...r.files.map((f) => h('button', { type: 'button', 'data-file': f.file, 'aria-current': String(f.file === w.file), onclick: async () => { if (await w.save()) load(f.file).catch((e) => say(e.message)); } }, f.title, f.title === f.file ? null : h('small', {}, f.file)))); };
-  w.el = h('div', { class: 'bench' }, side, h('div', { class: 'pane' }, h('div', { class: 'bar1' }, name, state, h('button', { class: 'link', type: 'button', onclick: () => post('act', { do: 'open', file: w.file }).then((r) => say(r.note), (e) => say(e.message)) }, '在文件夹里找到它'), arg ? null : runBtn), arg ? h('div', { class: 'field', style: 'max-width:none' }, arg, runBtn) : null, code, msg), out);
+  w.el = h('div', { class: 'bench' }, side, h('div', { class: 'pane' }, h('div', { class: 'bar1' }, name, state, online ? null : h('button', { class: 'link', type: 'button', onclick: () => post('act', { do: 'open', file: w.file }).then((r) => say(r.note), (e) => say(e.message)) }, '在文件夹里找到它'), arg ? null : runBtn), arg ? h('div', { class: 'field', style: 'max-width:none' }, arg, runBtn) : null, code, msg), out);
   load(file, find).catch((e) => say(e.message)); if (list) showFiles();
   return w;
 }
-/** 程序报错时，阿码先看一眼 */
+/** 程序报错时，阿布先看一眼 */
 function ask1(text, detail) { ui.extraText = detail; ask(text); }
 async function openFiles(file) { ui.extra = { type: 'files', file: typeof file === 'string' ? file : '' }; ui.files = null; drawTop(); drawStage(); }
 
@@ -348,8 +357,8 @@ function command(b) {
 function serve(b) {
   if (!ui.term) {
     const out = h('pre', { ...tid('out'), class: 'out', tabindex: 0, 'aria-label': '运行结果', hidden: true }), url = h('div', { class: 'acts' }); ui.term = out; ui.over = true; el.hint = h('p', { class: 'hint', role: 'status' });
-    const btn = h('button', { ...tid('run'), class: 'btn2 run', type: 'button', onclick: async () => { if (!ui.over) { await post('act', { do: 'stop' }).catch(() => {}); return ui.onLive({ end: true }); } out.textContent = ''; out.hidden = false; url.replaceChildren(); ui.over = false; btn.textContent = '停下'; await post('act', { do: 'talk', i: st.at }).catch((e) => { out.textContent = e.message; }); } }, '启动');
-    ui.onLive = (m) => { if (m.out) { ui.ran = (ui.ran || 0) + 1; const u = /http:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s，。]*/.exec(out.textContent); if (u && !url.children.length) url.append(h('a', { class: 'btn2', href: u[0], target: '_blank', rel: 'noopener noreferrer' }, '打开 ' + u[0])); } if (m.end) { ui.over = true; btn.textContent = '重新启动'; url.replaceChildren(); } drawStage(); };
+    const btn = h('button', { ...tid('run'), class: 'btn2 run', type: 'button', onclick: async () => { if (!ui.over) { await post('act', { do: 'stop' }).catch(() => {}); return ui.onLive({ end: true }); } out.textContent = ''; out.hidden = false; url.replaceChildren(); ui.link = ''; ui.over = false; btn.textContent = '停下'; await post('act', { do: 'talk', i: st.at }).catch((e) => { out.textContent = e.message; }); } }, '启动');
+    ui.onLive = (m) => { if (m.out) { ui.ran = (ui.ran || 0) + 1; const u = /http:\/\/(?:127\.0\.0\.1|localhost):\d+[^\s，。]*/.exec(out.textContent); if (u && !ui.link) { ui.link = u[0]; viewUrl(u[0]).then((x) => { if (!ui.over) url.replaceChildren(h('a', { class: 'btn2', ...tid('open'), href: x, target: '_blank', rel: 'noopener noreferrer' }, online ? '打开你的网页' : '打开 ' + u[0])); }, (e) => { ui.link = ''; url.replaceChildren(h('p', { class: 'reply' }, e.message)); }); } } if (m.end) { ui.over = true; btn.textContent = '重新启动'; url.replaceChildren(); } drawStage(); };
     stage([h('h1', {}, fill(b.title)), el.hint, h('div', { class: 'acts' }, btn), url, out], [el.foot = h('div', { class: 'foot2' })]);
   }
   const how = fill((b.how || [])[0] || ''); el.hint.replaceChildren(h('i', {}), h('span', {}, how)); el.foot.replaceChildren(...nav(b.next, !ui.ran).filter(Boolean));
@@ -377,10 +386,26 @@ function chatWith(b) {
   }
   tellHow(b, b.want ? runsOf(b).done : ui.ran > 0, ui.ran ? 1 : 0);
 }
+/** 在线课堂没有学员自己的代码助手：这段话直接交给沙箱里的 Claude Code，能改、能接着说 */
+/** 要交给代码助手的那段话。上一步刚说好的，直接带进来 */
+const promptOf = (b) => (b.prompt_said && st.said ? b.prompt_said.replace('{said}', () => st.said) : fill(b.prompt));
+function agentStep(b) {
+  const done = b.want ? runsOf(b).done : ui.ran > 0, bySelf = /wrangler/.test(b.prompt) && /login|登录/.test(b.prompt);
+  if (bySelf) return stage([h('h1', {}, fill(b.title)), h('p', { class: 'reply', ...tid('local-only') }, '这一步要在你自己的电脑上登录 Cloudflare，在线课堂做不了。你的代码和进度都在账号里，在电脑上打开课堂，会从这一步接着来。')], [h('span', { class: 'soft' }), h('button', { class: 'btn2', onclick: forward }, '先看后面的')]);
+  if (!ui.term) {
+    const out = h('pre', { ...tid('out'), class: 'out', tabindex: 0, 'aria-label': 'Claude Code 做了什么', 'aria-live': 'polite', hidden: true }), box = h('textarea', { ...tid('prompt'), class: 'area', rows: 6, maxlength: 6000, 'aria-label': '交给 Claude Code 的话' }), note = h('p', { class: 'reply', role: 'status', hidden: true }); box.value = promptOf(b);
+    const say = (t) => { note.hidden = !t; note.textContent = t || ''; }, stop = h('button', { class: 'link', type: 'button', hidden: true, onclick: () => post('act', { do: 'stop' }).catch(() => {}) }, '停下');
+    const btn = h('button', { ...tid('run'), class: 'btn2 run', type: 'button', onclick: async () => { const text = box.value.trim(); if (!text) return say('先写一句再发。'); if (!ui.more && /【[^】]*】/.test(text) && !ui.warned) { ui.warned = true; return say('还有【】没换成你自己的话。补上再发效果更好；就这样发的话，再点一次。'); } say(''); btn.disabled = true; btn.textContent = 'Claude Code 正在做…'; stop.hidden = false; out.hidden = false; if (ui.more) out.append('\n\n你：' + text + '\n\n'); ui.over = false; try { await post('act', { do: 'agent', i: st.at, text, more: !!ui.more }); } catch (e) { say(e.message); ui.onLive({ end: true, bad: true }); } } }, '交给 Claude Code');
+    ui.term = out; ui.onLive = async (m) => { out.scrollTop = out.scrollHeight; if (!m.end) return; ui.over = true; stop.hidden = true; btn.disabled = false; btn.textContent = ui.more || !m.bad ? '接着跟它说' : '再试一次'; if (m.bad) return; ui.ran = (ui.ran || 0) + 1; if (!ui.more) { ui.more = true; box.value = ''; box.rows = 2; box.style.minHeight = '84px'; box.before(out); box.placeholder = '还要改什么，接着跟它说'; } await refresh().catch(() => {}); ui.checked = true; if (view !== 'lesson' || ui.extra) return; drawStage(); if (!(b.done || []).length) speak(['它做完了。看看它说了什么，不对就接着跟它说。']); out.scrollIntoView({ block: 'nearest' }); };
+    el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, box, h('div', { class: 'acts' }, btn, stop, h('button', { class: 'link', type: 'button', onclick: () => openFiles(b.file) }, '看它改了什么'), b.want ? recheck('检查一下') : null), note, out], [el.foot = h('div', { class: 'foot2' })]);
+  }
+  tellHow(b, done, 0); if (!done) el.hint.lastChild.firstChild.textContent = ui.ran ? '看看它做得对不对。不对就接着跟它说。' : fill((b.how || [])[0] || '看一遍这段话，想改就改，再点「交给 Claude Code」。').replace(/粘贴(?:到 Claude Code 里(?:发出去)?|过去)/, '点「交给 Claude Code」');
+}
 function handOver(b) {
+  if (online && b.prompt) return agentStep(b);
   const done = b.want ? runsOf(b).done : true;
   if (!ui.hand) {
-    const text = b.prompt ? (b.prompt_said && st.said ? b.prompt_said.replace('{said}', () => st.said) : fill(b.prompt)) : '', copy = text ? h('button', { class: 'btn2', type: 'button', onclick: async (e) => { const x = e.currentTarget; try { await navigator.clipboard.writeText(text); x.textContent = '复制好了'; } catch { getSelection().selectAllChildren(box); x.textContent = '已经选中，按 Ctrl/⌘ + C'; } } }, '复制这段话') : null, box = text ? h('pre', { class: 'out', ...tid('prompt') }, text) : null;
+    const text = b.prompt ? promptOf(b) : '', copy = text ? h('button', { class: 'btn2', type: 'button', onclick: async (e) => { const x = e.currentTarget; try { await navigator.clipboard.writeText(text); x.textContent = '复制好了'; } catch { getSelection().selectAllChildren(box); x.textContent = '已经选中，按 Ctrl/⌘ + C'; } } }, '复制这段话') : null, box = text ? h('pre', { class: 'out', ...tid('prompt') }, text) : null;
     const url = b.link && /^https:\/\//.test(b.link) ? h('a', { class: 'btn2', href: b.link, target: '_blank', rel: 'noopener noreferrer' }, '打开 ' + new URL(b.link).host) : null;
     ui.hand = true; el.hint = h('p', { class: 'hint', role: 'status' }); stage([h('h1', {}, fill(b.title)), el.hint, box, h('div', { class: 'acts' }, copy, url, b.want ? h('button', { ...tid('check'), class: 'btn2', type: 'button', onclick: () => post('act', { do: 'check' }).then(refresh).then(() => { ui.checked = true; drawStage(); }) }, '做完了，检查一下') : null), text ? h('p', { class: 'soft' }, '把它粘给你的代码助手。课程文件夹：' + st.folder) : null], [el.foot = h('div', { class: 'foot2' })]);
   }
@@ -420,8 +445,8 @@ function answer(b) {
     if (mine !== run) return; face.thinking = false; ui.busy = false; ui.ok = r.ok; ui.tries = (ui.tries || 0) + 1; ui.hint = r.lines.map((s) => s.replace(EMO, '')).join(''); if (r.guide) st.guide = r.guide; speak(r.lines, { you: text }); drawStage();
   };
   ui.onAnswer = ui.ok ? null : send;
-  const area = h('textarea', { class: 'area', 'aria-label': '你的回答', placeholder: '写一两句就好。也可以点左边的「说话」，直接说给我听。', oninput: (e) => { ui.mine = e.target.value; } }); area.value = ui.mine || '';
-  stage([h('div', { class: 'mid', style: 'width:100%' }, h('h1', { class: 'big' }, fill(b.ask)), area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => send(area.value) }, ui.busy ? '阿码在看…' : ui.tries ? '改好了，再看看' : '说给阿码听')), ui.hint ? h('p', { class: 'reply', role: 'status' }, ui.hint) : null)],
+  const area = h('textarea', { class: 'area', 'aria-label': '你的回答', placeholder: '写一两句就好。也可以点' + (small() ? '下面' : '左边') + '的「说话」，直接说给我听。', oninput: (e) => { ui.mine = e.target.value; } }); area.value = ui.mine || '';
+  stage([h('div', { class: 'mid', style: 'width:100%' }, h('h1', { class: 'big' }, fill(b.ask)), area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => send(area.value) }, ui.busy ? '阿布在看…' : ui.tries ? '改好了，再看看' : '说给阿布听')), ui.hint ? h('p', { class: 'reply', role: 'status' }, ui.hint) : null)],
     nav(b.next, !ui.tries, ui.tries && !ui.ok ? '想再试一次也行，想往下走也行' : ''));
 }
 /* ---- 答不上来时的引导：一次一个小问题，配一张图。随时能「直接告诉我」或者先往下走 ---- */
@@ -448,7 +473,7 @@ function guide() {
   stage([h('div', { class: 'mid guide', ...tid('guide') }, h('p', { class: 'soft' }, g.stage === 'review' ? '回头看一眼' : '一步一步想：' + g.title), g.pic ? guidePic(g.pic) : null,
     g.tell.length ? h('div', { class: 'reply' }, g.tell.map((t) => h('p', {}, t))) : null,
     over ? h('h1', {}, ['told', 'left'].includes(g.end) ? (g.review ? '这一点记在学习记录里了。' : '先记到这儿，过一会儿我再问你一次。') : g.end === 'kept' ? '还记得，很好。' : g.end === 'open' ? '先往下走。' : '你自己想出来了。') : h('h1', { class: 'big' }, fill(g.ask)),
-    over ? null : own ? [area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => { if (area.value.trim()) send({ text: area.value }, area.value); } }, ui.busy ? '阿码在看…' : '说给阿码听'))]
+    over ? null : own ? [area, h('div', { class: 'acts' }, h('button', { class: 'btn2', disabled: !!ui.busy, onclick: () => { if (area.value.trim()) send({ text: area.value }, area.value); } }, ui.busy ? '阿布在看…' : '说给阿布听'))]
       : h('div', { class: 'opts' }, g.options.map((o, n) => h('button', { class: 'opt', disabled: !!ui.busy || g.tried.includes(o), onclick: () => send({ n }, o) }, o))))],
   over ? [h('span', { class: 'soft' }), primary(g.from === 'answer' || g.from === 'review' ? '继续' : '回到课上', () => close('close'))]
     : [h('button', { ...tid('guide-skip'), class: 'link', onclick: () => close('leave') }, '先往下走'), h('span', { class: 'soft' }, own ? '写一两句，或者说给我听。' : '点一个，或者说给我听。'), h('button', { ...tid('guide-tell'), class: 'btn2', disabled: !!ui.busy, onclick: () => send({ do: 'tell' }, '直接告诉我') }, '直接告诉我')]);
@@ -466,7 +491,7 @@ function write(b) {
   const save = () => (ui.saving = save1()); let t1 = false; // 点「继续」时要等这一次存完，不然刷新回来的还是上一步
   const save1 = async () => { clearTimeout(t); t1 = false; try { await post('form', { i: st.at, values: vals }); ui.err = ''; filled(); await refresh(); } catch (e) { ui.err = e.message; } if (beat() === b || beat()?.title === b.title) setStatus(); };
   const later = () => { clearTimeout(t); t1 = true; t = setTimeout(save, 900); };
-  const look = h('button', { class: 'btn2', onclick: async () => { look.disabled = true; look.textContent = '阿码在看…'; await save(); hush(); const mine = run; face.thinking = true; talk = { you: '', lines: [], now: -1, live: false }; drawTalk(); let r; try { r = await post('review', { i: st.at }); } catch (e) { r = { lines: [e.message] }; } look.disabled = false; look.textContent = '让阿码看看'; if (mine !== run) return; face.thinking = false; speak(r.lines); await refresh(); if (r.guide) return openGuide(r); ui.lacking = b.check ? !checkOf(b.check)?.ok : !el.full; setStatus(); } }, '让阿码看看');
+  const look = h('button', { class: 'btn2', onclick: async () => { look.disabled = true; look.textContent = '阿布在看…'; await save(); hush(); const mine = run; face.thinking = true; talk = { you: '', lines: [], now: -1, live: false }; drawTalk(); let r; try { r = await post('review', { i: st.at }); } catch (e) { r = { lines: [e.message] }; } look.disabled = false; look.textContent = '让阿布看看'; if (mine !== run) return; face.thinking = false; speak(r.lines); await refresh(); if (r.guide) return openGuide(r); ui.lacking = b.check ? !checkOf(b.check)?.ok : !el.full; setStatus(); } }, '让阿布看看');
   const holder = h('div', { class: 'forms' }, h('p', { class: 'soft' }, '正在打开…'));
   stage([h('h1', {}, fill(b.title)), b.results ? (st.unit.id === 'next-word' ? h('p', { class: 'reply' }, results()) : Object.keys(st.tails || {}).length ? h('details', {}, h('summary', {}, '看刚才运行的结果'), h('pre', { class: 'out' }, Object.values(st.tails).pop())) : null) : null, holder, h('div', { class: 'acts' }, look), el.seen], [el.foot]); setStatus();
   const full = (v) => { el.full = b.form.every((f, n) => (vals[n] ?? v[n] ?? '').trim().length >= 10 || (f.options && (vals[n] ?? v[n]))); }; // 没有对应检查的一段：每格都写了就能往下
@@ -502,7 +527,7 @@ function wrap(b) { stage([h('h1', {}, fill(b.title)), pointList(), h('p', { clas
 function extra() {
   const x = ui.extra, back = [h('span', { class: 'soft' }, x?.type === 'draw' ? '这是我现场画的，可能有不准的地方。' : ''), primary('回到课上', () => { ui.extra = null; ui.frame = null; ui.wb = null; ui.form = null; drawStage(); }, ui.drawing)];
   if (x?.type === 'book') return book([h('span', { class: 'soft' }), primary('回到课上', () => go('lesson'))]);
-  if (x?.type === 'files') { if (!ui.files) { ui.files = workbench({ file: x.file || beat().file || st.unit.beats.find((b) => b.file).file, list: true }); stage([h('h1', {}, '项目文件'), h('p', { class: 'soft' }, '这些就是你电脑上的文件，改了会自动保存。文件夹在 ' + st.folder + ''), ui.files.el], [h('span', { class: 'soft' }), ui.done = primary('回到课上', async () => { await ui.files.save(); if (ui.done.textContent === '继续') { ui.extra = null; ui.files = null; return forward(); } ui.extra = null; ui.files = null; ui.frame = null; ui.wb = null; ui.form = null; drawTop(); drawStage(); })]); } return; }
+  if (x?.type === 'files') { if (!ui.files) { ui.files = workbench({ file: x.file || beat().file || st.unit.beats.find((b) => b.file).file, list: true }); stage([h('h1', {}, '项目文件'), h('p', { class: 'soft' }, online ? '改了会自动保存，也会存到你的账号里。在自己电脑上打开课堂，接着用同一份。' : '这些就是你电脑上的文件，改了会自动保存。文件夹在 ' + st.folder + ''), ui.files.el], [h('span', { class: 'soft' }), ui.done = primary('回到课上', async () => { await ui.files.save(); if (ui.done.textContent === '继续') { ui.extra = null; ui.files = null; return forward(); } ui.extra = null; ui.files = null; ui.frame = null; ui.wb = null; ui.form = null; drawTop(); drawStage(); })]); } return; }
   if (ui.drawing) return stage([h('div', { class: 'mid' }, h('h1', { class: 'big' }, '我画给你看，稍等几秒…'))], back);
   if (x.type === 'code') return stage([h('h1', {}, x.title || '我们来看这几行'), h('div', { class: 'where' }, x.file + (x.at >= 0 ? '，第 ' + (x.at + 1) + ' 行' : '')), codeBox(x.lines, x.at, x.many)], back);
   const i = (ui.k ??= 0), set = (n) => { ui.k = n; drawStage(); };
@@ -516,26 +541,38 @@ function extra() {
 /* ---------------- 学习记录 ---------------- */
 function record() {
   const p = st.profile || {}, rows = [['name', '称呼'], ['job', '现在在做'], ['coding', '写代码'], ['goal', '想让智能体'], ['minutes', '每天'], ['style', '喜欢的讲法'], ['agent', '智能体的名字']];
-  stage([h('h1', {}, over ? '今天的课上完了' : '学会了什么'), over ? h('p', { class: 'reply' }, '进度都记好了，这一页可以关掉。下次回到你的代码助手，说一声「开始上课」，我们接着来。') : null, pointList(), h('h2', {}, '我记得的你'),
+  stage([h('h1', {}, over ? '今天的课上完了' : '学会了什么'), over ? h('p', { class: 'reply' }, online ? '进度都记好了，这一页可以关掉。下次打开这个网页，或者在自己电脑上开始上课，我们接着来。' : '进度都记好了，这一页可以关掉。下次回到你的代码助手，说一声「开始上课」，我们接着来。') : null, pointList(), h('h2', {}, '我记得的你'),
     h('dl', { class: 'facts' }, rows.map(([k, n]) => [h('dt', {}, n), ui.edit === k ? h('dd', {}, h('form', { class: 'field', onsubmit: async (e) => { e.preventDefault(); await post('profile', { ...p, [k]: e.target.v.value }); ui.edit = ''; await refresh(); drawStage(); } }, h('input', { name: 'v', value: p[k] || '', maxlength: 200, 'aria-label': n }), h('button', { class: 'btn2' }, '存下'))) : h('dd', {}, p[k] || '还没说'), ui.edit === k ? '' : h('button', { class: 'link', onclick: () => { ui.edit = k; drawStage(); } }, '改')])),
     (st.notes || []).length ? h('ul', { class: 'points' }, st.notes.map((n) => h('li', {}, h('span', {}, n.text), h('button', { class: 'link', onclick: async () => { await post('forget', { note: n.id }); await refresh(); drawStage(); } }, '忘掉'), n.why ? h('small', {}, '因为：' + n.why) : null))) : null,
-    h('p', {}, ui.sure ? [h('span', {}, '背景、偏好和聊天都会删掉，找不回来。作业和分数不受影响。 '), h('button', { class: 'link', onclick: async () => { await post('forget', { all: true }); await refresh(); hush(); view = 'door'; door(); } }, '确定，全部忘掉'), h('button', { class: 'link', onclick: () => { ui.sure = false; drawStage(); } }, '算了')] : h('button', { class: 'link', onclick: () => { ui.sure = true; drawStage(); } }, '让阿码忘掉我')),
+    h('p', {}, ui.sure ? [h('span', {}, '背景、偏好和聊天都会删掉，找不回来。作业和分数不受影响。 '), h('button', { class: 'link', onclick: async () => { await post('forget', { all: true }); await refresh(); hush(); view = 'door'; door(); } }, '确定，全部忘掉'), h('button', { class: 'link', onclick: () => { ui.sure = false; drawStage(); } }, '算了')] : h('button', { class: 'link', onclick: () => { ui.sure = true; drawStage(); } }, '让阿布忘掉我')),
     h('p', { class: 'soft' }, st.model?.own ? '现在用的是你自己的模型。' : '现在用的是 OpenLabs 发给你的模型额度。', ' ', h('button', { class: 'link', onclick: () => { ui.mform = !ui.mform; drawStage(); } }, '换一个')),
-    ui.mform ? h('form', { class: 'forms', onsubmit: async (e) => { e.preventDefault(); const f = e.target; try { await post('model', { baseUrl: f.u.value, token: f.t.value, model: f.m.value }); ui.mform = false; ui.note = '换好了。'; await refresh(); } catch (x) { ui.note = x.message; } drawStage(); } }, h('p', { class: 'soft' }, '填支持 Anthropic 格式的地址。key 只存在这台电脑上。'), h('input', { class: 'line', name: 'u', placeholder: '模型地址（base_url）', 'aria-label': '模型地址' }), h('input', { class: 'line', name: 't', type: 'password', placeholder: 'key（token）', 'aria-label': 'key', autocomplete: 'off' }), h('input', { class: 'line', name: 'm', placeholder: '模型名', 'aria-label': '模型名' }), h('div', { class: 'acts' }, h('button', { class: 'btn2', type: 'submit' }, '存下'), st.model?.own ? h('button', { class: 'btn2', type: 'button', onclick: async () => { await post('model', { reset: true }); await refresh(); ui.mform = false; drawStage(); } }, '用回 OpenLabs 的') : null)) : null,
-    h('p', { class: 'soft' }, '登录的账号：' + (st.email || '') + ' ', h('button', { class: 'link', onclick: async () => { await post('logout'); await refresh(); view = 'door'; door(); } }, '换个账号')), st.contact?.wechat ? h('p', { class: 'soft' }, '微信号：' + st.contact.wechat + ' ', h('button', { class: 'link', onclick: async () => { await post('contact', {}); await refresh(); drawStage(); } }, '删掉')) : null, ui.note ? h('p', { class: 'reply' }, ui.note) : null],
+    ui.mform ? h('form', { class: 'forms', onsubmit: async (e) => { e.preventDefault(); const f = e.target; try { await post('model', { baseUrl: f.u.value, token: f.t.value, model: f.m.value }); ui.mform = false; ui.note = '换好了。'; await refresh(); } catch (x) { ui.note = x.message; } drawStage(); } }, h('p', { class: 'soft' }, '填支持 Anthropic 格式的地址。' + (online ? 'key 只存在你自己的在线课堂里。' : 'key 只存在这台电脑上。') + ''), h('input', { class: 'line', name: 'u', placeholder: '模型地址（base_url）', 'aria-label': '模型地址' }), h('input', { class: 'line', name: 't', type: 'password', placeholder: 'key（token）', 'aria-label': 'key', autocomplete: 'off' }), h('input', { class: 'line', name: 'm', placeholder: '模型名', 'aria-label': '模型名' }), h('div', { class: 'acts' }, h('button', { class: 'btn2', type: 'submit' }, '存下'), st.model?.own ? h('button', { class: 'btn2', type: 'button', onclick: async () => { await post('model', { reset: true }); await refresh(); ui.mform = false; drawStage(); } }, '用回 OpenLabs 的') : null)) : null,
+    h('p', { class: 'soft' }, '登录的账号：' + (st.email || '') + ' ', online ? null : h('button', { class: 'link', onclick: async () => { await post('logout'); await refresh(); view = 'door'; door(); } }, '换个账号')), st.contact?.wechat ? h('p', { class: 'soft' }, '微信号：' + st.contact.wechat + ' ', h('button', { class: 'link', onclick: async () => { await post('contact', {}); await refresh(); drawStage(); } }, '删掉')) : null, ui.note ? h('p', { class: 'reply' }, ui.note) : null],
   [st.plan ? h('button', { class: 'btn2', onclick: () => go('plan') }, '看我的计划') : null, h('span', { class: 'soft' }), over ? primary('看接下来学什么', async () => { over = false; await post('unit', { id: '' }).catch(() => {}); await refresh().catch(() => {}); go('plan'); }) : primary('回到课上', () => go(st.profile ? 'lesson' : 'intake'))]);
 }
 
 /* ---------------- 和课堂服务保持同步 ---------------- */
-async function refresh() { const r = await fetch('/api/state'); if (!r.ok) throw new Error('没连上课堂'); const s = await r.json(), same = st?.unit && s.unit?.id === st.unit.id && s.unit.beats?.length === st.unit.beats?.length; if (same) s.at = st.at; /* 走到第几步以这一页为准：路上的旧状态不能把人拉回上一步 */ st = s; drawTop(); }
+async function refresh() { const r = await call('state'); if (!r.ok) throw new Error('没连上课堂'); const s = await r.json(), same = st?.unit && s.unit?.id === st.unit.id && s.unit.beats?.length === st.unit.beats?.length; if (same) s.at = st.at; /* 走到第几步以这一页为准：路上的旧状态不能把人拉回上一步 */ st = s; drawTop(); }
 addEventListener('beforeunload', (e) => { if (ui.wb?.dirty || ui.files?.dirty) { ui.wb?.save(); ui.files?.save(); e.preventDefault(); } });
 addEventListener('message', (e) => { if (e.data?.ama === 'did' && ui.frame && e.source === ui.frame.contentWindow) post('event', { kind: 'play', i: st.at, text: String(e.data.what).slice(0, 40) + ':' + String(e.data.value).slice(0, 80) }).catch(() => {}); });
+const busy = () => voice.speaking || listening || (ui.term && ui.over === false);
 function live() {
-  const es = new EventSource('/api/events');
-  es.onmessage = (e) => { const s = JSON.parse(e.data); if (st.v && s.v && s.v !== st.v) return void location.reload(); const at = st.at, unit = st.unit?.id, was = st.setup?.step; st = s; if (st.unit?.id === unit) st.at = at; if (view === 'door' || st.setup.step === 'signin' || st.setup.step === 'not_member') { if (view !== 'door') { hush(); view = 'door'; } if (was !== 'ready' || st.setup.step !== 'ready') door(); return; } drawTop(); if (view === 'lesson' && !ui.extra && !ui.drawing && ['task', 'write', 'submit', 'wrap', 'path'].includes(beat()?.type)) drawStage(); if (s.touched) { ui.wb?.changed(s.touched); ui.files?.changed(s.touched); if (view === 'lesson' && beat()?.type === 'code' && s.touched === beat().file) { ui.file = null; drawStage(); } } };
-  es.addEventListener('live', (e) => { const m = JSON.parse(e.data); if (!ui.term) return; if (m.out) ui.term.append(m.out); if (ui.onLive) return ui.onLive(m); if (m.end) ui.term.append('\n（程序结束了，点「重新开始」再来一次）\n'); ui.term.scrollTop = ui.term.scrollHeight; });
-  let gone = null;
-  es.onerror = () => { gone ||= setTimeout(() => { if (es.readyState !== 1 && el.micNote) { el.micNote.textContent = '和课堂断开了。回到你的代码助手，再说一声「开始上课」。'; el.micNote.hidden = false; } gone = null; }, 4000); };
-  es.onopen = () => { if (el.micNote?.textContent.startsWith('和课堂断开')) el.micNote.hidden = true; };
+  listen({
+    busy,
+    state(s) { if (st.v && s.v && s.v !== st.v) return void location.reload(); const at = st.at, unit = st.unit?.id, was = st.setup?.step; st = s; if (st.unit?.id === unit) st.at = at; if (view === 'door' || st.setup.step === 'signin' || st.setup.step === 'not_member') { if (view !== 'door') { hush(); view = 'door'; } if (was !== 'ready' || st.setup.step !== 'ready') door(); return; } drawTop(); if (view === 'lesson' && !ui.extra && !ui.drawing && ['task', 'write', 'submit', 'wrap', 'path'].includes(beat()?.type)) drawStage(); if (s.touched) { ui.wb?.changed(s.touched); ui.files?.changed(s.touched); if (view === 'lesson' && beat()?.type === 'code' && s.touched === beat().file) { ui.file = null; drawStage(); } } },
+    live(m) { if (!ui.term) return; if (m.out) ui.term.append(m.out); if (ui.onLive) return ui.onLive(m); if (m.end) ui.term.append('\n（程序结束了，点「重新开始」再来一次）\n'); ui.term.scrollTop = ui.term.scrollHeight; },
+    down(still) { gone ||= setTimeout(() => { if (still() && el.micNote) { el.micNote.textContent = online ? '和课堂断开了，正在重新连。写的东西都在。' : '和课堂断开了。回到你的代码助手，再说一声「开始上课」。'; el.micNote.hidden = false; } gone = null; }, 4000); },
+    up() { clearTimeout(gone); gone = null; if (el.micNote?.textContent.startsWith('和课堂断开')) el.micNote.hidden = true; },
+    rest(on, why) { resting = on ? why || '你有一会儿没动，课堂先歇着了，进度都存好了。点一下屏幕就接着上。' : ''; if (on && listening) toggleMic(); if (on && ui.term && ui.over === false) ui.onLive?.({ end: true }); drawBars(); if (!on) refresh().then(() => { if (view === 'lesson') drawBars(); else if (view === 'door') door(); }, () => {}); },
+  });
 }
-refresh().then(() => { voice.muted = st.voice === false; door(); live(); }, () => { $app.replaceChildren(h('div', { class: 'door' }, h('div', { class: 'mid' }, h('h1', {}, '课堂没有打开'), h('p', {}, '回到你的代码助手，说一声「开始上课」，我就来了。')))); });
+let gone = null, started = false;
+watchWake((w) => { if (st && view !== 'door') { if (w) { resting = '正在叫醒课堂，十几秒就好…'; drawBars(); } else if (resting.startsWith('正在叫醒')) { resting = ''; drawBars(); } return; } if (w && !started) { st = { setup: { step: 'wake', text: w.text } }; prep(); } });
+function begin() {
+  if (online) { st = { setup: { step: 'wake', text: '' } }; prep(); }
+  refresh().then(() => { voice.muted = st.voice === false; door(); if (!started) live(); started = true; }, (e) => {
+    if (online) { st = { setup: { step: e.member === false ? 'not_member' : 'wake', email: '', error: e instanceof TypeError ? LOST : e.message } }; if (e.member === false) $app.replaceChildren(h('div', { class: 'door' }, mountFace(), h('div', { class: 'mid' }, h('h1', { class: 'big' }, '这个账号还上不了课'), h('p', { class: 'reply', role: 'status' }, e.message)))); else prep(); return; }
+    $app.replaceChildren(h('div', { class: 'door' }, h('div', { class: 'mid' }, h('h1', {}, '课堂没有打开'), h('p', {}, '回到你的代码助手，说一声「开始上课」，我就来了。'))));
+  });
+}
+begin();

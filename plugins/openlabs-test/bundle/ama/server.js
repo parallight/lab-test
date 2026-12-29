@@ -1,10 +1,13 @@
 'use strict';
 /**
- * 阿码的课堂服务：只在这台电脑上开的一个小网站（127.0.0.1，随机端口）,学员在浏览器里上课。
+ * 阿布的课堂服务：只在这台电脑上开的一个小网站（127.0.0.1，随机端口）,学员在浏览器里上课。
  * 由 openlabs 插件启动（run.js），学员在 Claude Code 里输入 /lab 或者说「开始上课」就打开。进度只有一份，放在这里。令牌和模型 key 只留在这一侧，网页拿不到。
  *
  * 谁能连进来：浏览器带着一次性的入场券进来，换成 HttpOnly cookie；插件用只有本人读得到的文件里的钥匙要入场券。
  * Host 必须是本机地址，改东西的请求还要同源 + 自定义头 —— 别的网站、同一网络里别的电脑都进不来。
+ *
+ * 在线课堂（o.online = { key, port }）：同一份程序跑在学员自己的沙箱里。网页在 OpenLabs 网站上，登录、名单、同源都由网站那一侧查过，
+ * 再带着 x-ama-key 转到这里；没有这把钥匙的请求一律不理。
  */
 const http = require('http');
 const fs = require('fs');
@@ -13,6 +16,7 @@ const crypto = require('crypto');
 const { makePlan, planText, minutesOf, localToday, isDate } = require('./plan');
 const guides = require('./guide');
 const { makeBrain, whyFailed, clean, TAG } = require('./brain');
+const { mergeMemory, sameMemory } = require('./merge');
 
 const WEB = path.join(__dirname, 'web');
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.webp': 'image/webp', '.json': 'application/json; charset=utf-8' };
@@ -22,13 +26,14 @@ const CODE_RE = /^(?!.*(?:^|\/)\.)[\w./-]+\.(?:py|md|txt|json|toml)$/; // 不含
 const CHAT_KEEP = 40, EVENT_KEEP = 300;
 const str = (v, n = 200) => (typeof v === 'string' ? v.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, n) : '');
 const keepLines = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 600) : '');
+const keepLong = (v) => (typeof v === 'string' ? v.replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g, ' ').trim().slice(0, 6000) : '');
 const hashOf = (t) => crypto.createHash('sha256').update(t).digest('hex').slice(0, 24);
 const tidy = (t) => t.replace(/\r\n/g, '\n');
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch (_) { return null; } };
 
 const CONTACT = ['wechat'];
 const cleanContact = (c) => { const out = {}; for (const k of CONTACT) if (c && str(c[k], 60)) out[k] = str(c[k], 60); return out; };
-const blank = () => ({ v: 1, contact: {}, profile: null, notes: [], units: {}, chat: [], events: [], voice: true, updatedAt: '' });
+const blank = () => ({ v: 1, contact: {}, profile: null, notes: [], units: {}, chat: [], events: [], voice: true, updatedAt: '', profileAt: '', clearedAt: '', gone: [], seat: null });
 /** 存下来的东西可能是旧版本写的、或者从服务器取回来的：只认得的字段才留 */
 function cleanMemory(raw) {
   const m = blank(); if (!raw || typeof raw !== 'object') return m;
@@ -37,10 +42,12 @@ function cleanMemory(raw) {
   for (const [id, u] of Object.entries(raw.units && typeof raw.units === 'object' ? raw.units : {})) if (LESSON_RE.test(id) && u && typeof u === 'object') {
     const help = {}; for (const [k, x] of Object.entries(u.help && typeof u.help === 'object' ? u.help : {}).slice(0, 40)) if (LESSON_RE.test(k) && x && ['self', 'told', 'kept', 'open', 'left'].includes(x.how)) help[k] = { how: x.how, due: x.due === true, asked: Math.min(9, Number(x.asked) || 0), i: Number(x.i) || 0, point: LESSON_RE.test(x.point || '') ? x.point : '', at: str(x.at, 30) };
     const points = {}; for (const [k, p] of Object.entries(u.points || {})) if (LESSON_RE.test(k) && p && ['done', 'said', 'review'].includes(p.s)) points[k] = { s: p.s, why: str(p.why, 160), at: str(p.at, 30) };
-    m.units[id] = { ...(['pro', 'basic'].includes(u.path) ? { path: u.path } : {}), at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, help, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30) };
+    m.units[id] = { ...(['pro', 'basic'].includes(u.path) ? { path: u.path } : {}), at: Math.max(0, Math.min(99, Number(u.at) || 0)), points, help, done: u.done === true, stuck: str(u.stuck, 80), twice: u.twice && str(u.twice.a, 600) ? { q: str(u.twice.q), a: keepLines(u.twice.a), b: keepLines(u.twice.b) } : null, startedAt: str(u.startedAt, 30), doneAt: str(u.doneAt, 30), movedAt: str(u.movedAt, 30) };
   }
   m.chat = (Array.isArray(raw.chat) ? raw.chat : []).filter((c) => c && str(c.text, 1000)).slice(-CHAT_KEEP).map((c) => ({ me: !!c.me, text: str(c.text, 1000), at: str(c.at, 30) }));
   m.events = (Array.isArray(raw.events) ? raw.events : []).slice(-EVENT_KEEP).filter((e) => e && str(e.kind, 20)).map((e) => ({ kind: str(e.kind, 20), unit: str(e.unit, 40), i: Number(e.i) || 0, text: str(e.text, 300), ok: typeof e.ok === 'boolean' ? e.ok : undefined, at: str(e.at, 30) }));
+  m.profileAt = str(raw.profileAt, 30); m.clearedAt = str(raw.clearedAt, 30); m.gone = (Array.isArray(raw.gone) ? raw.gone : []).map((x) => str(x, 20)).filter(Boolean).slice(-100);
+  if (raw.seat && str(raw.seat.id, 20)) m.seat = { id: str(raw.seat.id, 20), online: raw.seat.online === true, at: str(raw.seat.at, 30) };
   m.contact = cleanContact(raw.contact); m.voice = raw.voice !== false; m.updatedAt = str(raw.updatedAt, 30);
   return m;
 }
@@ -70,13 +77,13 @@ function sayStep(hint, beats) {
 function makeClassroom(d, o = {}) {
   let key = crypto.randomBytes(24).toString('base64url');
   const brain = makeBrain(d.usage, async () => { const c = await d.model(); if (!c) { const e = new Error('no_model'); e.status = 401; throw e; } return c; });
-  let server = null, port = 0, unitId = '', mem = blank(), who = null, checks = null, checkError = '', clients = new Set(), stamps = '', timer = null, touched = '', modelOk = true, saveTimer = null, outline = { units: [], start: '' }, used = Date.now(); const tickets = new Map();
-  const now = () => new Date().toISOString();
+  let server = null, port = 0, unitId = '', mem = blank(), who = null, checks = null, checkError = '', clients = new Set(), stamps = '', timer = null, minute = null, peek = null, touched = '', modelOk = true, saveTimer = null, outline = { units: [], start: '' }, used = Date.now(); const tickets = new Map();
+  const now = () => new Date().toISOString(), seat = crypto.randomBytes(6).toString('hex'), online = o.online || null; let other = null; // other：几分钟内在别处也上过课
 
   const lessonFile = (id) => { const f = path.join(d.root(), 'ama', 'lessons', id), pro = f + '-pro.json'; return d.path() === 'pro' && fs.existsSync(pro) ? pro : f + '.json'; };
   const lesson = () => { if (!LESSON_RE.test(unitId)) return null; const l = readJson(lessonFile(unitId)); return l && Array.isArray(l.beats) && l.beats.length ? l : null; };
   const prog = () => {
-    const u = (mem.units[unitId] ||= { at: 0, points: {}, done: false, stuck: '', startedAt: now(), doneAt: '' });
+    const u = (mem.units[unitId] ||= { at: 0, points: {}, done: false, stuck: '', twice: null, startedAt: now(), doneAt: '', movedAt: '' });
     if (!u.done || !u.path) u.path = lessonFile(unitId).endsWith('-pro.json') ? 'pro' : 'basic'; // 学的是哪份课文：两份的步骤不一样，老师看进度时要对得上
     return u;
   };
@@ -114,14 +121,15 @@ function makeClassroom(d, o = {}) {
     const f = inRoot(rel); if (!f) throw bad(404, '没找到这个文件'); if (readOnly(rel)) throw bad(403, '这个文件是课程自带的，只能看。');
     if (typeof text !== 'string' || Buffer.byteLength(text) > 200000) throw bad(413, '内容太长了');
     const raw = fs.readFileSync(f, 'utf8'); const next = tidy(text); if (hash && hashOf(tidy(raw)) !== hash && next !== tidy(raw) && !force) return { conflict: true };
-    fs.writeFileSync(f, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next); return { hash: hashOf(next) };
+    fs.writeFileSync(f, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next); worked(); return { hash: hashOf(next) };
   }
   /** 「## 标题」下面的一格：读出学员写的、写回去，别的内容不动 */
   const HOLE = '（写在这里）', esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const sectionRe = (t) => new RegExp('(^##[ \\t]+' + esc(t) + '[ \\t]*\\n)([\\s\\S]*?)(?=^##[ \\t]|(?![\\s\\S]))', 'm');
   function readForm(form, text) { return form.map((f) => { const m = sectionRe(f.title).exec(text); if (!m) return ''; let v = m[2]; if (f.help) v = v.replace(f.help, ''); v = v.replace(HOLE, '').trim(); if (f.list) return v.split('\n').map((l) => l.replace(/^\s*[-*]\s*(?:\[[ xX]?\])?\s*/, '').trim()).filter(Boolean).join('\n'); if (!f.options) return v; const on = f.options.filter((o) => v.split('\n').some((l) => l.replace(/^[-*\s]+/, '').trim() === o)); return on.length === 1 ? on[0] : ''; }); }
   function writeForm(form, text, values) { form.forEach((f, i) => { if (typeof values[i] !== 'string') return; const box = /- \[[ xX]?\]/.test((sectionRe(f.title).exec(text) || [])[2] || ''); let v = tidy(values[i]).replace(/^##/gm, '＃＃').trim().slice(0, 4000); if (f.list) v = v.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => (box ? '- [ ] ' : '- ') + l).join('\n'); const re = sectionRe(f.title); if (!re.test(text)) text = text.replace(/\n*$/, '\n\n## ' + f.title + '\n'); text = text.replace(re, (_, head) => head + '\n' + (f.help ? f.help + '\n\n' : '') + (f.options ? (f.options.includes(v) ? '- ' + v : f.options.map((o) => '- ' + o).join('\n')) : v || HOLE) + '\n\n'); }); return text.replace(/\n+$/, '\n'); }
-  const save = () => { mem.updatedAt = now(); const k = who, m = mem; clearTimeout(saveTimer); saveTimer = setTimeout(() => { if (k === who) d.save(k, m); }, 300); };
+  const save = () => { mem.updatedAt = now(); mem.seat = { id: seat, online: !!online, at: mem.updatedAt }; const k = who, m = mem; clearTimeout(saveTimer); saveTimer = setTimeout(() => { if (k === who) d.save(k, m); }, 300); };
+  const worked = () => { if (d.workSoon) d.workSoon(); }; // 学员的文件变了：过几秒存到他的账号里
   const event = (kind, i, text, ok) => { mem.events.push({ kind, unit: unitId, i, text: str(text, 300), ok, at: now() }); mem.events = mem.events.slice(-EVENT_KEEP); save(); };
   const chatted = (me, text) => { mem.chat.push({ me, text: str(text, 1000), at: now() }); mem.chat = mem.chat.slice(-CHAT_KEEP); save(); };
   /** 知识点只往上走：聊到过 → 会了；「会了」一定带着依据 */
@@ -148,9 +156,11 @@ function makeClassroom(d, o = {}) {
   /** 选的路径记在课程文件夹里，换一台电脑就没有了：从记忆里补上。不补的话，课文按入门、检查却按工程，永远过不去 */
   function ensurePath() {
     if (d.setup().step !== 'ready' || !mem.profile) return; const l = lesson(); if (!l || l.beats.some((b) => b.type === 'path')) return;
-    const p = d.path(); if (p) { if (mem.profile.path !== p) { mem.profile.path = p; save(); } return; }
+    const p = d.path(); if (p) { if (mem.profile.path !== p) { if (mem.profile.path) mem.profileAt = now(); mem.profile.path = p; save(); } return; }
     d.setPath(mem.profile.path || (/经常/.test(mem.profile.coding) ? 'pro' : 'basic')); mem.profile.path = d.path(); checks = null; save(); runCheck().catch(() => {});
   }
+  /** 别处刚换过入门 / 工程：这边跟着换（本机自己换的，走 ensurePath） */
+  function followPath() { const p = mem.profile && mem.profile.path; if (p && d.path && d.path() && d.path() !== p) { d.setPath(p); checks = null; const l = unitId && lesson(); if (l) prog().at = Math.min(prog().at, l.beats.length - 1); runCheck().catch(() => {}); } ensurePath(); }
   function pickUnit(id) { pick1(id); ensurePath(); }
   function pick1(id) {
     outline = d.outline(); const open = outline.units.filter((u) => u.open && u.lesson);
@@ -168,7 +178,7 @@ function makeClassroom(d, o = {}) {
     return {
       v: o.version, setup: d.setup(), folder: d.folder, email: d.email(), signedIn: d.signedIn(), contact: mem.contact, profile: mem.profile, notes: mem.notes, voice: mem.voice, plan: plan(), path: d.path(), touched,
       at: p ? Math.min(p.at, l.beats.length - 1) : 0, points: p ? p.points : {}, runs: ran, ahead: l ? ahead(l, ran) || quick(l) : 0, quick: !!l && !ahead(l, ran) && quick(l) > 0, twice: p ? p.twice || null : null, tails: tails[unitId] || {}, llm: d.llm ? d.llm() : '', env: l && d.envSet ? d.envSet(envOf(l.beats[p.at])) : {}, checks, checkError, submit: sub, said: l ? said(l, p.at) : '', guide: l ? guideView() : null,
-      model: { ready: modelOk && d.signedIn(), own: d.ownModel() },
+      model: { ready: modelOk && d.signedIn(), own: d.ownModel() }, online: !!online, sync: d.sync ? d.sync() : null, elsewhere: other && Date.now() - Date.parse(other.at) < 300000 ? { online: other.online } : null,
       unit: l ? { id: unitId, title: l.title, steps: l.steps, points: (l.points || []).map(({ id, name }) => ({ id, name })), beats: l.beats.map(({ good, ...b }) => b) } : null, // 评判标准不给网页
     };
   }
@@ -232,7 +242,7 @@ function makeClassroom(d, o = {}) {
     const sub = JSON.stringify(d.submitted(l.source) || ''), next = JSON.stringify(s) + sub + d.signedIn();
     if (next === stamps) return; const old = stamps; stamps = next; if (!old) return;
     const was = JSON.parse(old.slice(0, old.indexOf(']') + 1)); touched = (files.find((f, i) => was[i] !== s[i]) || '').split(path.sep).join('/');
-    push(); if (JSON.stringify(was) !== JSON.stringify(s)) runCheck().catch(() => {});
+    push(); if (JSON.stringify(was) !== JSON.stringify(s)) { worked(); runCheck().catch(() => {}); }
   }
 
   /** 讲解页：课程仓库里提前做好的，拼上公共样式和小模型 */
@@ -250,14 +260,16 @@ function makeClassroom(d, o = {}) {
   const NOT_YET = /(?:还没|没有|没)(?:来得及)?(?:试|做|写|跑|想好|开始)|不知道(?:怎么|该怎么|该|要)?(?:写|设计|答|做|填|试)|不会(?:写|做|填)/;
   const praised = new Set();
   const posts = {
-    async at(b) { const l = lesson(), p = prog(), i = Number(b.i), on = i === p.at + 1; guide = null; if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.stuck = ''; stopLive(); save(); if (next) remember(3); const back = on && reviewDue(i); if (back) { const ask = guideStart(back.x, 'review', { review: true, unit: back.unit }); guide.point = back.point; const lines = [guides.OPEN.review, ask]; chatted(true, lines.join('')); return { guide: guideView(), lines }; } } return {}; },
-    async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); if (mem.profile && mem.profile.path) p.path = mem.profile.path; mem.profile = p; save(); push(); return {}; },
+    async at(b) { const l = lesson(), p = prog(), i = Number(b.i), on = i === p.at + 1; guide = null; if (Number.isInteger(i) && i >= 0 && i < l.beats.length) { if (i === p.at + 1) { const done = l.beats[p.at]; if (done.type === 'page') point(done.point, 'said', '在大屏上试过'); } const next = (l.beats[i].step || 0) > (l.beats[p.at].step || 0); p.at = i; p.movedAt = now(); p.stuck = ''; stopLive(); save(); if (next) remember(3); const back = on && reviewDue(i); if (back) { const ask = guideStart(back.x, 'review', { review: true, unit: back.unit }); guide.point = back.point; const lines = [guides.OPEN.review, ask]; chatted(true, lines.join('')); return { guide: guideView(), lines }; } } return {}; },
+    async profile(b) { const p = {}; for (const k of PROFILE_KEYS) p[k] = str(b[k]); if (!p.name) throw bad(400, '还不知道怎么称呼你'); if (mem.profile && mem.profile.path) p.path = mem.profile.path; mem.profile = p; mem.profileAt = now(); save(); push(); return {}; },
     async setting(b) { if (typeof b.voice === 'boolean') { mem.voice = b.voice; save(); } return {}; },
     async event(b) { if (['guess', 'play'].includes(b.kind)) event(b.kind, Number(b.i) || 0, b.text); return {}; },
     async forget(b) {
-      if (b.all === true) { const keep = Object.fromEntries(Object.entries(mem.units).map(([k, u]) => [k, { ...u, points: Object.fromEntries(Object.entries(u.points).map(([n, p]) => [n, { ...p }])) }])); mem = { ...blank(), units: keep }; } else mem.notes = mem.notes.filter((n) => n.id !== b.note);
+      if (b.all === true) { const keep = Object.fromEntries(Object.entries(mem.units).map(([k, u]) => [k, { ...u, points: Object.fromEntries(Object.entries(u.points).map(([n, p]) => [n, { ...p }])) }])); mem = { ...blank(), units: keep, clearedAt: now() }; } else { const id = str(b.note, 20); if (id && mem.notes.some((n) => n.id === id)) mem.gone = [...mem.gone, id].slice(-100); mem.notes = mem.notes.filter((n) => n.id !== id); }
       save(); push(); return {};
     },
+    /** 两边都改过的文件：看到了，提示收起来 */
+    async seen() { if (d.syncSeen) d.syncSeen(); push(); return {}; },
     async login() { return { url: d.loginUrl(port) }; },
     async logout() { d.signOut(); return {}; },
     async retry() { d.prepare(); return {}; },
@@ -321,7 +333,7 @@ function makeClassroom(d, o = {}) {
       else { const k = unitId + b.i, first = !praised.has(k); praised.add(k); lines = []; if (first) try { lines = await brain.praise(brief(), beat.title, values.join('\n\n')); } catch (e) { failed(e); } lines.push('写得可以了，点「继续」往下走。'); }
       lines = lines.map((x) => fill(x)); chatted(true, lines.join('')); const more = empty.length ? {} : stuckAgain(Number(b.i), !c || c.ok); return more.guide ? { guide: more.guide, lines: [...lines, ...more.lines] } : { lines };
     },
-    async path(b) { if (b.path === 'pro' || b.path === 'basic') { guide = null; const was = lesson() && lessonFile(unitId); d.setPath(b.path); if (mem.profile) mem.profile.path = b.path; const l = lesson(); if (l) prog().at = lessonFile(unitId) === was ? Math.min(prog().at, l.beats.length - 1) : 0; save(); await runCheck(); } return {}; },
+    async path(b) { if (b.path === 'pro' || b.path === 'basic') { guide = null; const was = lesson() && lessonFile(unitId); d.setPath(b.path); if (mem.profile) { mem.profile.path = b.path; mem.profileAt = now(); } const l = lesson(); if (l) prog().at = lessonFile(unitId) === was ? Math.min(prog().at, l.beats.length - 1) : 0; save(); await runCheck(); } return {}; },
     async finish() { const p = prog(); p.done = true; p.doneAt = p.doneAt || now(); save(); await remember(1); push(); return {}; },
     async act(b) {
       const l = lesson();
@@ -331,7 +343,11 @@ if (b.do === 'run') {
         const i = Number(b.i), beat = l.beats[i], own = beat && (beat.run || beat.cmd) && (!b.file || b.file === beat.file); if (!own && (!runnable(b.file) || !inRoot(b.file))) throw bad(400, '这个文件不能直接运行');
         const r = await d.run(own ? commandOf(beat, b.input) : [b.file], own ? timeoutOf(beat) : 120000); if (own) tail(i, r.out); await runCheck(); const w = own && beat.want && beat.want.check, ok = w && [].concat(w).every((t) => (checks || []).some((c) => c.title === t && c.ok)); return { ok: r.ok, out: sayStep(String(r.out || '').slice(-8000), lesson().beats), ...(w && (ok || r.ok) ? stuckAgain(i, ok) : {}) };
       }
-      if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !(beat.chat || (beat.serve && beat.cmd))) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
+      if (b.do === 'talk') { const i = Number(b.i), beat = l.beats[i]; if (!beat || !(beat.chat || (beat.serve && beat.cmd))) throw bad(400, '这一步不能对话'); stopLive(); let all = ''; const p = d.talk(commandOf(beat), (t) => { all = (all + t).slice(-8000); if (online && beat.serve) look(all); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {}; }
+      if (b.do === 'agent') { // 在线课堂：把这段话交给沙箱里的 Claude Code。做完自动检查
+        const i = Number(b.i), beat = l.beats[i], text = keepLong(b.text); if (!online || !d.agent || !beat || !beat.prompt) throw bad(400, '这一步要在你自己的代码助手里做'); if (!text) throw bad(400, '先写一句再发'); if (live) throw bad(409, '它还在做上一件事，等它做完再说。');
+        let all = ''; const p = await d.agent(text, b.more === true, (t) => { all = (all + t).slice(-8000); tail(i, all); emit({ out: t }); }, (code) => { if (live === p) live = null; worked(); emit({ end: true, code }); runCheck().catch(() => {}); }); live = p; return {};
+      }
       if (b.do === 'type') { if (!live) throw bad(409, '它已经停了，点「重新开始」。'); live.write(str(b.text, 1000)); return {}; }
       if (b.do === 'env') { const names = envOf(l.beats[Number(b.i)]), v = {}; for (const n of names) if (b.values && str(b.values[n], 1000)) v[n] = str(b.values[n], 1000); if (!Object.keys(v).length) throw bad(400, '先填一项再存。'); d.setEnv(v); push(); return {}; }
       if (b.do === 'stop') { stopLive(); return {}; }
@@ -344,6 +360,14 @@ if (b.do === 'run') {
   /** 约老师时先替他写好「卡在哪」：只用课程里的事实，他能改 */
   async function stuckNote() { const l = lesson(); if (!l) return ''; const p = prog(), b = l.beats[Math.min(p.at, l.beats.length - 1)], r = mem.events.filter((e) => e.unit === unitId && e.kind === 'answer' && e.ok === false).slice(-1)[0]; return `学到「${l.title}」的「${l.steps[b.step] || ''}」。${p.stuck ? '卡在：' + p.stuck : r ? '没说清的问题：' + r.text.slice(0, 60) : ''}`.trim(); }
   const bad = (status, msg) => Object.assign(new Error(msg), { status, shown: true });
+
+  /** 在线课堂里学员自己开的网页（只听 127.0.0.1）：在隔壁端口转一下，网站那一侧给他一个有时限的地址 */
+  let peekTo = 0;
+  function look(text) {
+    const m = /http:\/\/(?:127\.0\.0\.1|localhost):(\d{4,5})/.exec(text); if (!m) return; peekTo = Number(m[1]); if (peek || peekTo === port) return;
+    peek = http.createServer((q, s) => { if (!live) { s.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' }); return s.end('这个网页已经停下了。回到课堂再点一次「启动」。'); } const { host, ...headers } = q.headers; void host; for (const k of Object.keys(headers)) if (/^x-(?:daytona|forwarded|ama)/.test(k)) delete headers[k]; const r = http.request({ host: '127.0.0.1', port: peekTo, method: q.method, path: q.url, headers: { ...headers, host: `localhost:${peekTo}` } }, (a) => { s.writeHead(a.statusCode, a.headers); a.pipe(s); }); r.on('error', () => { if (!s.headersSent) s.writeHead(502); s.end(); }); q.pipe(r); });
+    peek.on('error', () => { peek = null; }); peek.listen(online.port + 1, '0.0.0.0');
+  }
 
   let busy = 0;
   async function chat(req, res, b) { busy++; try { return await chat1(req, res, b); } finally { busy--; } }
@@ -376,13 +400,14 @@ if (b.do === 'run') {
   const PAGE_CSP = "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'self'";
 
   const AGAIN = '课堂重新开过了。回到你的代码助手，说一声「开始上课」。';
-  const note = (title, text, head = '') => `<!doctype html><meta charset="utf-8">${head}<title>阿码的课堂</title><body style="background:#e9f3eb;color:#22362d;font:20px/1.7 system-ui;padding:40px"><h1 style="font-size:32px">${title}</h1><p>${text}</p>`;
+  const note = (title, text, head = '') => `<!doctype html><meta charset="utf-8">${head}<title>阿布的课堂</title><body style="background:#e9f3eb;color:#22362d;font:20px/1.7 system-ui;padding:40px"><h1 style="font-size:32px">${title}</h1><p>${text}</p>`;
   const CLOSED = note('课堂没有打开', AGAIN);
   let want = '';
   async function handle(req, res) {
     const json = (status, o) => { res.writeHead(status, { ...HEAD, 'content-type': TYPES['.json'] }); res.end(JSON.stringify(o)); };
     try {
-      if (req.headers.host !== `127.0.0.1:${port}`) return json(403, { error: '只能在这台电脑上打开' });
+      if (online ? !sameKey(req.headers['x-ama-key']) : req.headers.host !== `127.0.0.1:${port}`) return json(403, { error: online ? '不允许' : '只能在这台电脑上打开' });
+      if (online) res.setHeader('x-ama', '1'); // 网站那一侧靠它分清：是课堂回的，还是沙箱没醒
       const u = new URL(req.url, `http://127.0.0.1:${port}`), cookie = `ama${port}`;
       if (!u.pathname.startsWith('/plugin/') || u.pathname === '/plugin/ticket') used = Date.now();
       if (u.pathname.startsWith('/plugin/')) { // 插件来的：带钥匙头，浏览器页面加不了这个头
@@ -390,36 +415,36 @@ if (b.do === 'run') {
         if (u.pathname === '/plugin/info') { sync(); pickUnit(); const s = state(); return json(200, { version: o.version, setup: s.setup, folder: s.folder, unit: s.unit && { title: s.unit.title, step: s.unit.steps[s.unit.beats[s.at].step], done: (mem.units[unitId] || {}).done === true }, units: outline.units.map(({ id, title, open }) => ({ id, title, open: !!open, done: !!(mem.units[id] || {}).done })) }); }
         if (req.method !== 'POST') return json(404, {});
         if (u.pathname === '/plugin/ticket') { sync(); if (u.searchParams.get('unit')) want = str(u.searchParams.get('unit'), 40); if (d.setup().step === 'ready') { pickUnit(want); push(); } if (d.setup().error) d.prepare(); const t = crypto.randomBytes(18).toString('base64url'); tickets.set(t, Date.now() + 600000); return json(200, { url: `http://127.0.0.1:${port}/?t=${t}` }); }
-        if (u.pathname === '/plugin/account') { let a = null; try { a = JSON.parse((await read(req, 5000)).toString('utf8')); } catch (_) {} return json(200, { used: d.useAccount(a) }); }
+        if (u.pathname === '/plugin/account') { let a = null; try { a = JSON.parse((await read(req, 5000)).toString('utf8')); } catch (_) {} return json(200, { used: d.useAccount(a, !!online), step: d.setup().step }); }
         if (u.pathname === '/plugin/update') { json(200, {}); if (o.update) o.update(); return; } // 现在就看看有没有新版
         if (u.pathname === '/plugin/quit') { json(200, {}); if (o.quit) o.quit(); return; }
         return json(404, {});
       }
-      if (req.method === 'GET' && u.pathname === '/auth') { // OpenLabs 登录完跳回来。跨站跳转不带 SameSite=Strict 的 cookie，所以给一页自己再跳一次；state + PKCE 保证是这里发起的
+      if (!online && req.method === 'GET' && u.pathname === '/auth') { // OpenLabs 登录完跳回来。跨站跳转不带 SameSite=Strict 的 cookie，所以给一页自己再跳一次；state + PKCE 保证是这里发起的
         let msg = ''; try { await d.redeem(u.searchParams.get('code'), u.searchParams.get('state')); } catch (e) { msg = e.shown ? e.message : '登录没成功，再试一次。'; }
         res.writeHead(200, { ...HEAD, 'content-type': TYPES['.html'], 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'" }); return res.end(note(msg ? '登录没成功' : '登录好了', msg || '正在回到课堂…', msg ? '' : '<meta http-equiv="refresh" content="0;url=/">') + '<p style="padding:0 40px"><a href="/">回到课堂</a></p>');
       }
-      if (req.method === 'GET' && u.pathname === '/' && u.searchParams.has('t')) {
+      if (!online && req.method === 'GET' && u.pathname === '/' && u.searchParams.has('t')) {
         const t = u.searchParams.get('t'), ok = (tickets.get(t) || 0) > Date.now(), c0 = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(cookie + '=')); tickets.delete(t);
         if (!ok && !(c0 && sameKey(c0.slice(cookie.length + 1)))) { res.writeHead(403, { ...HEAD, 'content-type': TYPES['.html'] }); return res.end(CLOSED); }
         res.writeHead(302, { ...HEAD, location: '/', 'set-cookie': `${cookie}=${key}; HttpOnly; SameSite=Strict; Path=/` }); return res.end();
       }
       const got = (req.headers.cookie || '').split(/;\s*/).find((c) => c.startsWith(cookie + '='));
-      if (!got || !sameKey(got.slice(cookie.length + 1))) { if (u.pathname === '/') { res.writeHead(403, { ...HEAD, 'content-type': TYPES['.html'] }); return res.end(CLOSED); } return json(403, { error: AGAIN }); }
+      if (!online && (!got || !sameKey(got.slice(cookie.length + 1)))) { if (u.pathname === '/') { res.writeHead(403, { ...HEAD, 'content-type': TYPES['.html'] }); return res.end(CLOSED); } return json(403, { error: AGAIN }); }
       if (req.method === 'GET') {
         if (u.pathname === '/api/state') { sync(); return json(200, state()); }
-        if (u.pathname === '/api/events') { res.writeHead(200, { ...HEAD, 'content-type': 'text/event-stream; charset=utf-8' }); res.write(': hi\n\n'); clients.add(res); res.on('close', () => clients.delete(res)); return; }
+        if (u.pathname === '/api/events') { res.writeHead(200, { ...HEAD, 'content-type': 'text/event-stream; charset=utf-8' }); res.write(`data: ${JSON.stringify(state())}\n\n`); /* 连上就给一份：取状态和连上之间变过的不会漏掉 */ clients.add(res); const hi = online && setInterval(() => res.write('event: hi\ndata: 1\n\n'), 20000); res.on('close', () => { clearInterval(hi); clients.delete(res); }); fresh(); return; }
         if (u.pathname.startsWith('/page/')) { const html = pageHtml(u.pathname.slice(6)); if (!html) return json(404, { error: '没有这一页' }); res.writeHead(200, { ...HEAD, 'content-type': TYPES['.html'], 'content-security-policy': PAGE_CSP }); return res.end(html); }
         const rel = u.pathname === '/' ? 'index.html' : u.pathname.slice(1), f = /^(?:cast\/)?[a-z0-9-]+\.(?:html|css|js|webp)$/.test(rel) && path.join(WEB, rel);
         if (!f || !fs.existsSync(f)) return json(404, { error: '没有这一页' });
         res.writeHead(200, { ...HEAD, 'content-type': TYPES[path.extname(f)], 'content-security-policy': APP_CSP, ...(rel.startsWith('cast/') ? { 'cache-control': 'private, max-age=86400' } : {}) }); return void fs.createReadStream(f).pipe(res);
       }
-      if (req.method !== 'POST' || req.headers['x-ama'] !== '1' || req.headers.origin !== `http://127.0.0.1:${port}`) return json(403, { error: '不允许' });
+      if (req.method !== 'POST' || (!online && (req.headers['x-ama'] !== '1' || req.headers.origin !== `http://127.0.0.1:${port}`))) return json(403, { error: '不允许' });
       if (u.pathname === '/api/hear') { const wav = await read(req, 2000000); return json(200, { text: str(await d.hear(wav), 1000) }); }
       let b; try { b = JSON.parse((await read(req, 260000)).toString('utf8') || '{}'); } catch (e) { throw e.shown ? e : bad(400, '没看懂这个请求'); }
       if (!b || typeof b !== 'object') throw bad(400, '没看懂这个请求');
-      if (u.pathname === '/api/say') { const text = str(b.text, 400); if (!text) throw bad(400, '没有要念的话'); const mp3 = await d.speech(text, ownLine(text)); res.writeHead(200, { ...HEAD, 'content-type': 'audio/mpeg' }); return res.end(mp3); }
-      sync(); if (!lesson() && !['profile', 'setting', 'forget', 'login', 'logout', 'retry', 'unit', 'contact', 'booking', 'book', 'booked', 'model'].includes(u.pathname.slice(5))) throw bad(409, '课程还没准备好，稍等一下。');
+      if (u.pathname === '/api/say') { const text = str(b.text, 400); if (!text) throw bad(400, '没有要念的话'); const mp3 = await d.speech(text, ownLine(text) || ownLine(text.replace(/下面/g, '右边'))); res.writeHead(200, { ...HEAD, 'content-type': 'audio/mpeg' }); return res.end(mp3); }
+      sync(); if (!lesson() && !['profile', 'setting', 'forget', 'login', 'logout', 'retry', 'seen', 'unit', 'contact', 'booking', 'book', 'booked', 'model'].includes(u.pathname.slice(5))) throw bad(409, '课程还没准备好，稍等一下。');
       if (u.pathname === '/api/chat') return await chat(req, res, b);
       const f = Object.prototype.hasOwnProperty.call(posts, u.pathname.slice(5)) && posts[u.pathname.slice(5)]; if (!f) throw bad(404, '没有这个功能');
       return json(200, await f(b));
@@ -429,22 +454,34 @@ if (b.do === 'run') {
   /** 换了登录的人：换成那个人的记忆，别把上一个人的带过去 */
   function sync() { const k = d.learnerKey(); if (k === who) return; who = k; guide = null; mem = cleanMemory(d.load(k)); checks = null; modelOk = true; }
 
-  d.onChange(() => { if (d.setup().step === 'ready') { sync(); pickUnit(want); if (!checks) runCheck().catch(() => {}); } push(); });
-  /** 从服务器取回来的记忆（换了电脑）：比本机的新才用 */
-  d.onMemory((k, raw, contact) => { sync(); if (k !== who) return; const m = cleanMemory({ ...raw, contact }); if (m.updatedAt > mem.updatedAt) { mem = m; d.save(k, m); ensurePath(); push(); } });
+  d.onChange(() => { if (d.setup().step === 'ready') { sync(); pickUnit(want); if (!checks) runCheck().catch(() => {}); carry(); } push(); });
+  /** 模型的 key 不跟着账号走：别处已经走过「接上模型」那一步，这边就用 OpenLabs 发的补上 */
+  let carried = false;
+  function carry() { if (carried || !d.linkModel || d.llm()) return; if (Object.entries(mem.units).some(([id, u]) => { const l = LESSON_RE.test(id) && readJson(lessonFile(id)), i = l ? (l.beats || []).findIndex((b) => b.type === 'model') : -1; return i >= 0 && (u.done || u.at > i); })) { carried = true; d.linkModel().then(push, () => {}); } }
+  /** 从服务器取回来的记忆（别的电脑、网页上的课堂存的）：和手上这份合起来，谁的都不丢。原地改 mem，正等着存的那一份也跟着是新的 */
+  d.onMemory((k, raw, contact) => {
+    sync(); if (k !== who) return; const far = cleanMemory({ ...raw, contact }), m = mergeMemory(mem, far, { chat: CHAT_KEEP, events: EVENT_KEEP });
+    if (far.seat && far.seat.id !== seat) other = far.seat;
+    const mine = sameMemory(m, mem), theirs = sameMemory(m, far); if (!mine) { Object.assign(mem, m); followPath(); push(); } if (!theirs) save(); else if (!mine) d.save(k, mem);
+  });
+  if (d.onFiles) d.onFiles((files) => { for (const f of files) { touched = f; push(); } runCheck().catch(() => {}); });
+  /** 打开网页、开着网页的时候，隔一会儿看看别处有没有新的 */
+  let freshAt = Date.now();
+  function fresh() { if (!d.pull || !d.signedIn() || d.setup().step !== 'ready' || Date.now() - freshAt < 20000) return; freshAt = Date.now(); d.pull().catch(() => {}); if (d.syncWork) d.syncWork().catch(() => {}); }
 
   return {
     /** again：更新后接着用原来的地址和钥匙，开着的网页自己就连上了 */
     async listen(again) {
-      const at = (p) => new Promise((ok, no) => { server = http.createServer((q, s) => { handle(q, s); }); server.once('error', no); server.listen(p, '127.0.0.1', ok); });
-      if (again && Number.isInteger(again.port) && /^[\w-]{32}$/.test(again.key || '')) for (let i = 0; i < 25; i++) try { await at(again.port); key = again.key; break; } catch (_) { server = null; await new Promise((r) => setTimeout(r, 200)); }
+      const at = (p) => new Promise((ok, no) => { server = http.createServer((q, s) => { handle(q, s); }); server.once('error', no); server.listen(p, online ? '0.0.0.0' : '127.0.0.1', ok); });
+      if (online) { key = online.key; for (let i = 0; !server && i < 50; i++) try { await at(online.port); } catch (_) { server = null; await new Promise((r) => setTimeout(r, 200)); } if (!server) throw new Error('port busy'); }
+      if (!server && again && Number.isInteger(again.port) && /^[\w-]{32}$/.test(again.key || '')) for (let i = 0; i < 25; i++) try { await at(again.port); key = again.key; break; } catch (_) { server = null; await new Promise((r) => setTimeout(r, 200)); }
       if (!server) await at(0);
-      port = server.address().port; timer = setInterval(() => poll().catch(() => {}), 900); sync(); return { port, key };
+      port = server.address().port; timer = setInterval(() => poll().catch(() => {}), 900); minute = setInterval(() => { if (clients.size) fresh(); }, 45000); sync(); return { port, key };
     },
     /** 现在换新版会不会打断人：没开着网页，或者不在一节课的中间 */
     idle: () => !live && !busy && Date.now() - used > 3000 && (!clients.size || !unitId || prog().at === 0 || prog().done === true),
     lastUsed: () => (clients.size ? Date.now() : used), state: () => { sync(); return state(); },
-    close() { stopLive(); clearInterval(timer); for (const c of clients) c.end(); if (server) server.close(); server = null; },
+    close() { stopLive(); clearInterval(timer); clearInterval(minute); if (peek) peek.close(); for (const c of clients) c.end(); if (server) server.close(); server = null; },
   };
 }
 module.exports = { makeClassroom, cleanMemory, runDigest, blank, sayStep };

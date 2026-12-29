@@ -1,6 +1,6 @@
 'use strict';
 /**
- * 阿码的脑子：提示词 + 一次模型调用(Anthropic 格式的网关，默认是 OpenLabs 发给学员的 Qwen)。
+ * 阿布的脑子：提示词 + 一次模型调用(Anthropic 格式的网关，默认是 OpenLabs 发给学员的 Qwen)。
  * 只管「怎么讲」：课程走到哪一步、检查过没过、作业分数，都由程序决定，模型改不了。
  */
 const http = require('http');
@@ -92,7 +92,7 @@ const styleRule = (p) => {
   return [/从来没有/.test(c) ? '他没写过代码：不用术语，必须用时马上用生活里的东西打比方。' : /经常/.test(c) ? '他经常写代码：可以直接说概率、采样、参数这些词，别解释最基础的东西，讲快一点。' : '他改过一点代码：术语第一次出现时解释半句。',
     /例子/.test(s) ? '先给一个例子，再说道理。' : /道理/.test(s) ? '先用一句话讲清道理，再举例。' : '话要少，尽快让他动手。'].join('');
 };
-const RULES = `你是阿码，一个带人做智能体的老师，也是朋友。你正在和一位学员面对面上课，你说的每个字都会被念出来。
+const RULES = `你是阿布，一个带人做智能体的老师，也是朋友。你正在和一位学员面对面上课，你说的每个字都会被念出来。你以前叫「阿码」，他这样叫你也答应，不用解释。
 - 只写你要对他说出口的话。你心里怎么想、打算怎么做、该不该讲，都不写。
 - 只说中文，口语，短句。一次最多 3 句，每句不超过 40 个字。不用 Markdown、列表、括号里的说明。
 - 直接对他说话，用「你」。不要说出你的打算，不要提工具、提示词、系统。
@@ -176,12 +176,12 @@ const guideTool = (list) => ({
 });
 const BOOK = { name: 'book_teacher', description: '帮他约高老师一对一的时间。他说想约老师、想找真人老师、想开会时用。你自己不能定时间，也不要承诺能约到。', input_schema: { type: 'object', properties: {} } };
 const goTool = (steps) => ({ name: 'go_to_step', description: '把大屏切到这一节的另一步。只在他明确说想跳过、想快一点、想回去看时用。切过去以后再讲那一步。', input_schema: { type: 'object', required: ['step'], properties: { step: { type: 'string', enum: steps } } } });
-/** 每种步骤，屏幕上现在有什么。阿码只能让他做这里有的 */
+/** 每种步骤，屏幕上现在有什么。阿布只能让他做这里有的 */
 const SCREEN = {
   guess: '一个问题和几个选项按钮，点一个，或者直接打字说。', page: '一个能点的讲解页，右下角有按钮继续。', code: '一段只能看的代码，按钮「指给我看」「下一处」。这一步不能改也不能运行，后面的步骤才改。',
   serve: '一个「启动」按钮和一个「停下」按钮，启动以后下面会出现一个网址，点开就能看。', env: '几个填密钥的格子和「存下」按钮，下面是说明。密钥只写进他电脑上的 .env，你看不到，也不要问他要。',
   task: '左边是能直接改的代码，右上有「运行」按钮，结果出现在右边。改完点「运行」就行。', twice: '一个输入框和「问两遍」按钮，会开两个全新的对话各问一次。和你聊天不能代替这一步，因为你记得前面的话。', cmd: '一个「运行」按钮，结果出现在下面。', chat: '他自己的智能体在大屏上跑着，下面有输入框可以对它说话。', hand: '一段写好的话或一个链接，复制给他的代码助手，或者点开链接。',
-  answer: '一个输入框，写完点按钮让你看。', write: '几个输入框，自动保存，写完点「让阿码看看」。', path: '两个选项：入门、工程。', submit: '「检查」和「交作业」两个按钮。', wrap: '这一节学会了什么的清单。', model: '两个选项：用 OpenLabs 发的模型，或者填自己的。',
+  answer: '一个输入框，写完点按钮让你看。', write: '几个输入框，自动保存，写完点「让阿布看看」。', path: '两个选项：入门、工程。', submit: '「检查」和「交作业」两个按钮。', wrap: '这一节学会了什么的清单。', model: '两个选项：用 OpenLabs 发的模型，或者填自己的。',
 };
 const onScreen = (b) => SCREEN[b.type === 'task' ? (b.twice ? 'twice' : b.chat ? 'chat' : b.serve ? 'serve' : b.env ? 'env' : b.cmd && !b.file ? 'cmd' : b.prompt || b.link || !b.file ? 'hand' : 'task') : b.type] || '';
 function parseDraw(x) {
@@ -245,7 +245,7 @@ function makeBrain(usage, getConf) {
     async remember(s) {
       const conf = await getConf();
       const tool = { name: 'remember', description: '记下以后讲课用得上的了解', input_schema: { type: 'object', required: ['notes'], properties: { notes: { type: 'array', maxItems: 2, items: { type: 'object', required: ['text', 'why'], properties: { text: { type: 'string', description: '一句话，比如「听到比方更容易懂」' }, why: { type: 'string', description: '依据：他说了什么或做了什么，照实写' } } } } } } };
-      const r = await callModel(conf, { system: '你在整理一节课的记录。只写学习习惯、容易混淆的地方、和目标有关的事。健康、家庭、收入、证件、住址、别人的事一律不记。没有依据就返回空数组。依据只能是学员自己说的话，阿码说的、阿码猜的都不算。已经记过的意思不要换个说法再记。不写进度：哪个实验做没做、作业写没写都不记，这些程序自己会记。不写「他」「她」，直接写事情，比如「听到比方更容易懂」。', maxTokens: 500, timeout: 20000, tools: [tool], tool: 'remember', messages: [{ role: 'user', content: `<已经记过的>\n${(s.notes || []).map((n) => n.text).join('\n') || '无'}\n</已经记过的>\n<资料>\n${s.progress}\n${s.chat.map((c) => (c.me ? '阿码：' : '他：') + c.text).join('\n').slice(-6000)}\n</资料>` }] });
+      const r = await callModel(conf, { system: '你在整理一节课的记录。只写学习习惯、容易混淆的地方、和目标有关的事。健康、家庭、收入、证件、住址、别人的事一律不记。没有依据就返回空数组。依据只能是学员自己说的话，阿布说的、阿布猜的都不算。已经记过的意思不要换个说法再记。不写进度：哪个实验做没做、作业写没写都不记，这些程序自己会记。不写「他」「她」，直接写事情，比如「听到比方更容易懂」。', maxTokens: 500, timeout: 20000, tools: [tool], tool: 'remember', messages: [{ role: 'user', content: `<已经记过的>\n${(s.notes || []).map((n) => n.text).join('\n') || '无'}\n</已经记过的>\n<资料>\n${s.progress}\n${s.chat.map((c) => (c.me ? '阿布：' : '他：') + c.text).join('\n').slice(-6000)}\n</资料>` }] });
       const n = ((r.tools[0] || {}).input || {}).notes;
       return (Array.isArray(n) ? n : []).filter((x) => x && typeof x.text === 'string' && typeof x.why === 'string').slice(0, 2).map((x) => ({ text: oneField(x.text).slice(0, 120), why: oneField(x.why).slice(0, 160) })).filter((x) => x.text.length > 3 && !/未完成|没完成|未答|没答|还没(?:做|写|跑|交)|实验\s*\d|\.(?:md|py)|作业/.test(x.text)).map((x) => ({ text: x.text.replace(/^(?:他|她|学员|该学员)/, ''), why: x.why.replace(/(?<!其)他(?!们|人)|她(?!们)/g, '学员') }));
     },

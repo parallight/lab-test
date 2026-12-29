@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "commonjs",
-  "description": "阿码的课堂：openlabs 插件在学员电脑上开的本机网页。纯 Node，没有依赖，出包时原样拷进插件的 bundle/ama/。",
+  "description": "阿布的课堂：openlabs 插件在学员电脑上开的本机网页。纯 Node，没有依赖，出包时原样拷进插件的 bundle/ama/。",
   "scripts": { "test": "node --test tests/*.test.js" }
 }

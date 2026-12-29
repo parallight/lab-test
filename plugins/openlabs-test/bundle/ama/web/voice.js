@@ -1,5 +1,7 @@
-// 阿码的声音和耳朵。声音:一句句向本机服务要 mp3,按顺序放,顺便算口型。耳朵:打开麦克风后自己判断一段话说完了没有。
+// 阿布的声音和耳朵。声音:一句句向本机服务要 mp3,按顺序放,顺便算口型。耳朵:打开麦克风后自己判断一段话说完了没有。
 // 从线上数字人面试(parallight-lab/src/app/interview/speech.ts)移过来的,判断门槛一致。
+
+import { asset, call } from './net.js';
 
 export class Voice {
   constructor() { this.q = []; this.gen = 0; this.busy = false; this.muted = false; this.ctx = null; this.spoken = ''; }
@@ -22,7 +24,7 @@ export class Voice {
   fetchAhead() { for (const x of this.q.slice(0, 2)) if (!x.audio) x.audio = this.load(x.text); }
   async load(text) {
     try {
-      const r = await fetch('/api/say', { method: 'POST', headers: { 'content-type': 'application/json', 'x-ama': '1' }, body: JSON.stringify({ text }) });
+      const r = await call('say', { body: { text } });
       if (!r.ok) return null;
       return await this.ctx.decodeAudioData(await r.arrayBuffer());
     } catch { return null; }
@@ -64,7 +66,7 @@ export class Ears {
   async open() {
     this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     this.ctx = new AudioContext({ sampleRate: 16000 });
-    await this.ctx.audioWorklet.addModule('/mic-worklet.js');
+    await this.ctx.audioWorklet.addModule(asset('mic-worklet.js'));
     const n = new AudioWorkletNode(this.ctx, 'mic', { numberOfOutputs: 0 });
     this.ctx.createMediaStreamSource(this.stream).connect(n);
     n.port.onmessage = (e) => this.chunk(e.data);
@@ -100,7 +102,7 @@ export function toWav(chunks, rate = 16000) {
 
 const norm = (s) => s.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
 const BACK = /^(嗯+|啊+|哦+|呃+|对+|好+|好的|是的?|哈+|呵+|mm+|uh+|um+|yeah|ok|okay)$/;
-/** 阿码说话时收到的这段,是不是它自己的回声,或者只是「嗯」「对」 */
+/** 阿布说话时收到的这段,是不是它自己的回声,或者只是「嗯」「对」 */
 export function notAnInterruption(text, spoken) {
   const t = norm(text), s = norm(spoken);
   if (!t || BACK.test(t) || s.includes(t)) return true;

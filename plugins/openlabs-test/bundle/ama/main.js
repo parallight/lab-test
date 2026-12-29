@@ -11,12 +11,14 @@ const { makeHost, writePrivate } = require('./host');
 const { makeClassroom } = require('./server');
 const { fetchUpdate, use } = require('./update');
 
+/** 在线课堂：跑在学员自己的沙箱里，由网站叫醒（parallight-lab/src/lib/alms/ama-online.ts），端口和钥匙从环境变量来 */
+const onlineOf = (e) => (/^[\w-]{32,64}$/.test(e.AMA_ONLINE_KEY || '') && Number(e.AMA_ONLINE_PORT) > 1024 ? { key: e.AMA_ONLINE_KEY, port: Number(e.AMA_ONLINE_PORT) } : null);
 async function start({ site, dir, appDir, version, root, bundled, launcher }) {
   const home = os.homedir(), file = path.join(dir, 'class.json');
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const logFile = path.join(dir, 'log.txt'); try { if (fs.statSync(logFile).size > 500000) fs.truncateSync(logFile); } catch (_) {}
-  const log = (m) => { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${String(m).replace(/(alms1|almsc1|plk_|Bearer )[\w.-]+/g, '$1***').replace(/\/\/[^@\s/]+@/g, '//***@').slice(0, 500)}\n`, { mode: 0o600 }); } catch (_) {} };
-  const host = makeHost({ site, home, log }), room = makeClassroom(host, { version, quit: () => stop(), update: () => look() });
+  const log = (m) => { try { fs.appendFileSync(logFile, `${new Date().toISOString()} ${String(m).replace(/(alms1|almsc1|plk_|Bearer |Basic )[\w.+/=-]+/g, '$1***').replace(/\/\/[^@\s/]+@/g, '//***@').slice(0, 500)}\n`, { mode: 0o600 }); } catch (_) {} };
+  const online = onlineOf(process.env), host = makeHost({ site, home, log, online: !!online }), room = makeClassroom(host, { version, online, quit: () => stop(), update: () => look() });
   let again = null; if (process.env.AMA_AGAIN === '1') { try { again = JSON.parse(fs.readFileSync(file, 'utf8')); } catch (_) {} }
   const { port, key } = await room.listen(again); writePrivate(file, JSON.stringify({ port, key, pid: process.pid, version }));
   function stop(keep) { if (!keep) try { const c = JSON.parse(fs.readFileSync(file, 'utf8')); if (c.pid === process.pid) fs.rmSync(file, { force: true }); } catch (_) {} setTimeout(() => process.exit(0), 200); room.close(); }

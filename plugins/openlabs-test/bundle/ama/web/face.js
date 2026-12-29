@@ -1,13 +1,14 @@
-// 阿码的样子:复用线上数字人的动漫角色(红白锦鲤 + 宋制长褙子)。显卡画不了就退回静态立绘。
-import { Girl } from '/girl-rig.js';
+// 阿布的样子:复用线上数字人的动漫角色(红白锦鲤 + 宋制长褙子)。显卡画不了就退回静态立绘。
+import { Girl } from './girl-rig.js';
+const cast = new URL('cast/', import.meta.url).href;
 export const face = { mouth: { open: 0, wide: 0, round: 0 }, emotion: '开心', listening: false, thinking: false };
 let girl = null, failed = false, current = null;
 export function mountFace(tick) {
-  const flat = () => { const d = document.createElement('div'); d.className = 'flat'; d.setAttribute('role', 'img'); d.setAttribute('aria-label', '阿码'); for (const n of ['back', 'body', 'head']) { const i = new Image(); i.src = '/cast/' + n + '.webp'; i.alt = ''; d.append(i); } return d; };
+  const flat = () => { const d = document.createElement('div'); d.className = 'flat'; d.setAttribute('role', 'img'); d.setAttribute('aria-label', '阿布'); for (const n of ['back', 'body', 'head']) { const i = new Image(); i.src = cast + n + '.webp'; i.alt = ''; d.append(i); } return d; };
   if (failed) return flat();
-  const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '阿码'); current = canvas;
+  const canvas = document.createElement('canvas'); canvas.setAttribute('role', 'img'); canvas.setAttribute('aria-label', '阿布'); current = canvas;
   const ctx = canvas.getContext('2d');
-  try { girl ||= new Girl('/cast/'); girl.koi = 1; } catch { failed = true; return flat(); }
+  try { girl ||= new Girl(cast); girl.koi = 1; } catch { failed = true; return flat(); }
   const s = { ...face, working: false, code: '', t: 0, dt: 0, w: 1, h: 1 }; let last = performance.now();
   const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const loop = (now) => {

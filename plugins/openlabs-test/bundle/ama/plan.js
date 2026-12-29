@@ -39,7 +39,7 @@ function makePlan({ units, start, today, minutes, done = [] }) {
   const startsIn = end ? Math.round((ms(start) - ms(today)) / DAY) : null;
   return { startsIn, days, minutes: perDay, fits, need: days ? Math.ceil(sum(core) / USABLE / days / 5) * 5 : 0, units: list };
 }
-/** 给阿码看的计划:他问来不来得及、先学什么,只照这个答 */
+/** 给阿布看的计划:他问来不来得及、先学什么,只照这个答 */
 function planText(p) {
   if (!p) return ''; const on = p.units.filter((u) => u.date && !u.done), rest = p.units.filter((u) => !u.date && !u.done).length;
   return [p.startsIn === null ? '直播课时间还没定。' : `直播课${p.startsIn > 0 ? `大概还有 ${p.startsIn} 天开始` : '已经开始了'}，最晚开课后一周左右学完就来得及。开课时间可能会调整：他问具体哪天，只答一句：日期还可能调整，我只知道大概还有${p.startsIn > 0 ? ` ${p.startsIn} 天` : '几天'}。不要算出或猜一个日期，不说会通知他，也不说去问谁、去哪里看。`, `他每天学 ${p.minutes} 分钟。`,

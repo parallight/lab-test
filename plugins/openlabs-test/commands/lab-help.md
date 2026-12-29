@@ -7,13 +7,14 @@ description: 列出所有 lab 命令
 
 向学员展示下面这份 Parallight Lab 命令清单(原样、简洁):
 
-- /openlabs-test — OpenLabs 总入口(上课、找阿码用 ama,不用这个)— 看在线实验 / 做实验 / 把想学的主题画成白板 / 制作机制讲解动画 / 连接白板账户;参数 connect、想学的主题,或留空选菜单
-- /ama — 上课、找阿码 — 用户说「开始上课」「我要上课」「继续上课」「接着上次的课」「呼叫阿码」「阿码」「阿码在吗」「老师，呼叫阿码」「我要约老师」时用这个:打开阿码的课堂网页(start class / call Ama)
+- /openlabs-test — OpenLabs 总入口(上课、找阿布用 abu,不用这个)— 看在线实验 / 做实验 / 把想学的主题画成白板 / 制作机制讲解动画 / 连接白板账户;参数 connect、想学的主题,或留空选菜单
+- /abu — 上课、找阿布 — 用户说「开始上课」「我要上课」「继续上课」「接着上次的课」「呼叫阿布」「阿布」「阿布在吗」「老师，呼叫阿布」「我要约老师」时用这个(以前叫「阿码」,说「呼叫阿码」也用这个):打开阿布的课堂网页(start class / call Abu)
 - /lab-help — 列出所有 lab 命令
-- /lab — 上课入口 — 打开阿码的课堂,或者看在线实验列表和进度
+- /ama — 和 abu 一样(以前的名字)— 打开阿布的课堂网页
+- /lab — 上课入口 — 打开阿布的课堂,或者看在线实验列表和进度
 - /lab-login — 登录 Parallight Lab（邮箱 + 4 位个人 PIN）
 - /lab-start — 开始一个 lab — 写 starter 文件、注入 LLM 配置、加载Mentor人格
-- /lab-resume — 恢复上次中断的 lab(常用于开了新 VSCode 窗口、Mentor人格没了)(只用于在线实验;「继续上课」「阿码」用 ama)
+- /lab-resume — 恢复上次中断的 lab(常用于开了新 VSCode 窗口、Mentor人格没了)(只用于在线实验;「继续上课」「阿布」用 abu)
 - /lab-status — 看当前 lab 的进度(v2 lab 出 task 状态表)
 - /lab-analysis — 生成并打开本次 lab 的会话分析报告(把 agent 在做什么拆给你看)
 - /lab-compare — 打开本次 lab 的 Compare 面板(同一个任务,横向对比不同模型 / prompt 的跑法)
